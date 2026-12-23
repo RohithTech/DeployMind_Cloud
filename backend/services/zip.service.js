@@ -1,0 +1,347 @@
+import fs from "node:fs";
+import path from "node:path";
+import yauzl from "yauzl";
+
+import {
+    ValidationError,
+    validateZipFileSignature,
+    shouldExcludeRelativePath,
+    isRecognizedSourceFile,
+    scanBufferForCredentials
+} from "../utils/fileValidator.js";
+
+export const MAX_EXTRACTED_FILES = 1000;
+export const MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MB
+
+const isSymlinkEntry = (entry) => {
+    const unixMode = (entry.externalFileAttributes >>> 16) & 0o170000;
+    return unixMode === 0o120000;
+};
+
+const sanitizeAndResolveEntryPath = (extractDir, rawFileName) => {
+    if (typeof rawFileName !== "string" || rawFileName.includes("\0")) {
+        throw new ValidationError(
+            "Invalid file path detected in ZIP archive.",
+            400,
+            "INVALID_ZIP_PATH"
+        );
+    }
+
+    const normalized = rawFileName.replace(/\\/g, "/");
+    const isDirectory = normalized.endsWith("/");
+    const trimmed = normalized.replace(/^\/+|\/+$/g, "");
+
+    if (!trimmed) {
+        return { isDirectory: true, targetPath: extractDir, relativePosix: "" };
+    }
+
+    // Reject absolute paths, Windows drive letters, or parent traversal segments
+    if (
+        normalized.startsWith("/") ||
+        /^[a-zA-Z]:/.test(normalized) ||
+        trimmed.split("/").some((segment) => segment === ".." || segment === ".")
+    ) {
+        throw new ValidationError(
+            `Unsafe path traversal entry detected in ZIP: "${rawFileName}".`,
+            400,
+            "ZIP_SLIP_DETECTED"
+        );
+    }
+
+    const resolvedExtractDir = path.resolve(extractDir);
+    const targetPath = path.resolve(resolvedExtractDir, ...trimmed.split("/"));
+
+    if (
+        targetPath !== resolvedExtractDir &&
+        !targetPath.startsWith(resolvedExtractDir + path.sep)
+    ) {
+        throw new ValidationError(
+            `Unsafe path escape detected in ZIP: "${rawFileName}".`,
+            400,
+            "ZIP_SLIP_DETECTED"
+        );
+    }
+
+    return {
+        isDirectory,
+        targetPath,
+        relativePosix: trimmed
+    };
+};
+
+const openZipAsync = (zipPath) => {
+    return new Promise((resolve, reject) => {
+        yauzl.open(zipPath, { lazyEntries: true, decodeStrings: true }, (err, zipfile) => {
+            if (err) {
+                return reject(
+                    new ValidationError(
+                        `Invalid or corrupted ZIP archive: ${err.message}`,
+                        400,
+                        "CORRUPTED_ZIP"
+                    )
+                );
+            }
+            return resolve(zipfile);
+        });
+    });
+};
+
+const extractEntryStream = (zipfile, entry, targetPath, state) => {
+    return new Promise((resolve, reject) => {
+        zipfile.openReadStream(entry, (err, readStream) => {
+            if (err) {
+                return reject(
+                    new ValidationError(
+                        `Failed to read ZIP entry "${entry.fileName}": ${err.message}`,
+                        400,
+                        "CORRUPTED_ZIP"
+                    )
+                );
+            }
+
+            const writeStream = fs.createWriteStream(targetPath);
+            let settled = false;
+
+            const fail = (error) => {
+                if (settled) return;
+                settled = true;
+                readStream.destroy();
+                writeStream.destroy();
+                reject(error);
+            };
+
+            readStream.on("data", (chunk) => {
+                state.totalBytes += chunk.length;
+                if (state.totalBytes > MAX_UNCOMPRESSED_BYTES) {
+                    fail(
+                        new ValidationError(
+                            "ZIP archive exceeds maximum uncompressed size limit (50 MB).",
+                            400,
+                            "ZIP_BOMB_DETECTED"
+                        )
+                    );
+                }
+            });
+
+            readStream.on("error", (streamErr) => {
+                fail(
+                    new ValidationError(
+                        `Corrupted ZIP entry "${entry.fileName}": ${streamErr.message}`,
+                        400,
+                        "CORRUPTED_ZIP"
+                    )
+                );
+            });
+
+            writeStream.on("error", (fsErr) => {
+                fail(fsErr);
+            });
+
+            writeStream.on("finish", () => {
+                if (!settled) {
+                    settled = true;
+                    resolve();
+                }
+            });
+
+            readStream.pipe(writeStream);
+        });
+    });
+};
+
+const resolveProjectRoot = async (extractDir) => {
+    let currentDir = path.resolve(extractDir);
+
+    while (true) {
+        const entries = await fs.promises.readdir(currentDir, { withFileTypes: true });
+        const visibleEntries = entries.filter(
+            (item) => item.name.toLowerCase() !== "__macosx" && item.name.toLowerCase() !== ".ds_store"
+        );
+
+        if (visibleEntries.length === 1 && visibleEntries[0].isDirectory()) {
+            const candidate = path.join(currentDir, visibleEntries[0].name);
+            // Do not unwrap excluded folders like .git or node_modules as the project root
+            if (shouldExcludeRelativePath(visibleEntries[0].name)) {
+                break;
+            }
+            currentDir = candidate;
+        } else {
+            break;
+        }
+    }
+
+    return currentDir;
+};
+
+const collectProjectFiles = async (rootDir, currentDir = rootDir, collected = []) => {
+    const entries = await fs.promises.readdir(currentDir, { withFileTypes: true });
+
+    for (const entry of entries) {
+        if (entry.isSymbolicLink()) {
+            throw new ValidationError(
+                `Symbolic link detected in extracted files: "${entry.name}".`,
+                400,
+                "SYMLINK_NOT_ALLOWED"
+            );
+        }
+
+        const fullPath = path.join(currentDir, entry.name);
+        const relativeOs = path.relative(rootDir, fullPath);
+        const relativePosix = relativeOs.split(path.sep).join("/");
+
+        if (shouldExcludeRelativePath(relativePosix)) {
+            continue;
+        }
+
+        if (entry.isDirectory()) {
+            await collectProjectFiles(rootDir, fullPath, collected);
+        } else if (entry.isFile()) {
+            const content = await fs.promises.readFile(fullPath);
+            scanBufferForCredentials(content, relativePosix);
+
+            collected.push({
+                relativePath: relativePosix,
+                fullPath,
+                size: content.length,
+                content
+            });
+        }
+    }
+
+    return collected;
+};
+
+export const extractAndValidateZip = async (zipPath, extractDir) => {
+    await validateZipFileSignature(zipPath);
+    await fs.promises.mkdir(extractDir, { recursive: true });
+
+    const zipfile = await openZipAsync(zipPath);
+    const state = {
+        fileCount: 0,
+        totalBytes: 0
+    };
+
+    try {
+        await new Promise((resolve, reject) => {
+            let processingError = null;
+
+            zipfile.on("error", (err) => {
+                const isPathTraversal = /invalid relative path|absolute path/i.test(err.message || "");
+                processingError = new ValidationError(
+                    isPathTraversal
+                        ? `Unsafe path traversal entry detected in ZIP: ${err.message}`
+                        : `Invalid or corrupted ZIP archive: ${err.message}`,
+                    400,
+                    isPathTraversal ? "ZIP_SLIP_DETECTED" : "CORRUPTED_ZIP"
+                );
+                reject(processingError);
+            });
+
+            zipfile.on("end", () => {
+                if (!processingError) {
+                    resolve();
+                }
+            });
+
+            zipfile.on("entry", async (entry) => {
+                try {
+                    if (isSymlinkEntry(entry)) {
+                        throw new ValidationError(
+                            `Symbolic links are not permitted in ZIP archives: "${entry.fileName}".`,
+                            400,
+                            "SYMLINK_NOT_ALLOWED"
+                        );
+                    }
+
+                    const { isDirectory, targetPath, relativePosix } = sanitizeAndResolveEntryPath(
+                        extractDir,
+                        entry.fileName
+                    );
+
+                    // Skip macOS resource fork metadata folder during extraction
+                    if (
+                        relativePosix &&
+                        relativePosix.split("/")[0].toLowerCase() === "__macosx"
+                    ) {
+                        zipfile.readEntry();
+                        return;
+                    }
+
+                    if (isDirectory) {
+                        await fs.promises.mkdir(targetPath, { recursive: true });
+                        zipfile.readEntry();
+                        return;
+                    }
+
+                    state.fileCount += 1;
+                    if (state.fileCount > MAX_EXTRACTED_FILES) {
+                        throw new ValidationError(
+                            `ZIP archive exceeds maximum file count limit (${MAX_EXTRACTED_FILES}).`,
+                            400,
+                            "TOO_MANY_FILES"
+                        );
+                    }
+
+                    if (entry.uncompressedSize > MAX_UNCOMPRESSED_BYTES) {
+                        throw new ValidationError(
+                            "ZIP archive exceeds maximum uncompressed size limit (50 MB).",
+                            400,
+                            "ZIP_BOMB_DETECTED"
+                        );
+                    }
+
+                    await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
+                    await extractEntryStream(zipfile, entry, targetPath, state);
+                    zipfile.readEntry();
+                } catch (err) {
+                    processingError = err;
+                    try {
+                        zipfile.close();
+                    } catch {
+                        // Ignore close errors
+                    }
+                    reject(err);
+                }
+            });
+
+            zipfile.readEntry();
+        });
+    } finally {
+        try {
+            zipfile.close();
+        } catch {
+            // Already closed
+        }
+    }
+
+    const projectRoot = await resolveProjectRoot(extractDir);
+    const files = await collectProjectFiles(projectRoot);
+
+    if (files.length === 0) {
+        throw new ValidationError(
+            "Extracted project folder is empty or contains no uploadable files.",
+            400,
+            "EMPTY_PROJECT"
+        );
+    }
+
+    const hasValidSourceFile = files.some((file) => isRecognizedSourceFile(file.relativePath));
+    if (!hasValidSourceFile) {
+        throw new ValidationError(
+            "Extracted project does not contain any recognized source files.",
+            400,
+            "NO_VALID_SOURCE_FILES"
+        );
+    }
+
+    return {
+        extractDir,
+        projectRoot,
+        files,
+        stats: {
+            extractedFileCount: state.fileCount,
+            uploadableFileCount: files.length,
+            totalUncompressedBytes: state.totalBytes
+        }
+    };
+};

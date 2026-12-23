@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none">
+  <defs>
+    <linearGradient id="shield" x1="22" y1="15" x2="72" y2="78" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A7F3D0"/>
+      <stop offset="1" stop-color="#10B981"/>
+    </linearGradient>
+  </defs>
+  <circle cx="48" cy="49" r="43" fill="#ECFDF5"/>
+  <ellipse cx="48" cy="81" fill="#0F9B6C" fill-opacity=".15" rx="24" ry="5"/>
+  <path d="M48 13 75 23v20c0 18-11 31-27 40C32 74 21 61 21 43V23l27-10Z" fill="url(#shield)" stroke="#0F9B6C" stroke-linejoin="round" stroke-width="3"/>
+  <path d="M48 23v51c12-8 20-18 20-32V29l-20-6Z" fill="#34D399" fill-opacity=".65"/>
+  <path d="m35 45 9 9 18-20" stroke="#FFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="6"/>
+</svg>

@@ -1,0 +1,768 @@
+import crypto from "node:crypto";
+
+const GITHUB_API = "https://api.github.com";
+const GITHUB_API_VERSION = "2026-03-10";
+const REQUEST_TIMEOUT_MS = 15000;
+const RETRY_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+export class GitHubServiceError extends Error {
+    constructor(message, status = 500, code = "GITHUB_ERROR", details = undefined) {
+        super(message);
+        this.name = "GitHubServiceError";
+        this.status = status;
+        this.code = code;
+        if (details !== undefined) {
+            this.details = details;
+        }
+    }
+}
+
+const getGitHubConfig = () => {
+    const token = process.env.GITHUB_TOKEN ? process.env.GITHUB_TOKEN.trim() : "";
+    const org = process.env.GITHUB_ORG ? process.env.GITHUB_ORG.trim() : "";
+
+    if (!token || !org) {
+        throw new GitHubServiceError(
+            "Missing GitHub configuration (GITHUB_TOKEN or GITHUB_ORG).",
+            500,
+            "MISSING_CONFIGURATION"
+        );
+    }
+
+    return { token, org };
+};
+
+const parseRateLimit = (headers) => {
+    const limit = headers.get("x-ratelimit-limit");
+    const remaining = headers.get("x-ratelimit-remaining");
+    const resetEpoch = headers.get("x-ratelimit-reset");
+
+    return {
+        limit: limit !== null ? Number(limit) : null,
+        remaining: remaining !== null ? Number(remaining) : null,
+        resetAt: resetEpoch ? new Date(Number(resetEpoch) * 1000).toISOString() : null
+    };
+};
+
+const classifyGitHubError = (status, data, headers) => {
+    const rawMessage = (data && data.message) || "GitHub API request failed";
+    const rateLimit = parseRateLimit(headers);
+
+    if (status === 401) {
+        return new GitHubServiceError(
+            "GitHub authentication failed: invalid or expired personal access token.",
+            401,
+            "INVALID_TOKEN"
+        );
+    }
+
+    const isRateLimited =
+        status === 429 ||
+        (status === 403 &&
+            (rateLimit.remaining === 0 || /rate limit/i.test(rawMessage)));
+
+    if (isRateLimited) {
+        return new GitHubServiceError(
+            "GitHub API rate limit exceeded. Please retry after reset.",
+            429,
+            "RATE_LIMIT_EXCEEDED",
+            { resetAt: rateLimit.resetAt }
+        );
+    }
+
+    if (status === 403) {
+        return new GitHubServiceError(
+            `Insufficient GitHub permissions: ${rawMessage}`,
+            403,
+            "INSUFFICIENT_PERMISSIONS"
+        );
+    }
+
+    if (status === 404) {
+        return new GitHubServiceError(
+            `GitHub resource not found or inaccessible: ${rawMessage}`,
+            404,
+            "NOT_FOUND"
+        );
+    }
+
+    if (status === 422) {
+        const validationMessages = Array.isArray(data && data.errors)
+            ? data.errors.map((err) => err.message || err.code).filter(Boolean)
+            : [];
+        const combined = validationMessages.length > 0
+            ? `${rawMessage}: ${validationMessages.join("; ")}`
+            : rawMessage;
+        const isDuplicate = /already exists/i.test(combined);
+
+        return new GitHubServiceError(
+            combined,
+            isDuplicate ? 409 : 422,
+            isDuplicate ? "DUPLICATE_REPOSITORY" : "VALIDATION_ERROR"
+        );
+    }
+
+    return new GitHubServiceError(rawMessage, status, "GITHUB_API_ERROR");
+};
+
+const githubRequestWithMeta = async (endpoint, method = "GET", body = undefined) => {
+    const { token } = getGitHubConfig();
+
+    let response;
+    try {
+        response = await fetch(`${GITHUB_API}${endpoint}`, {
+            method,
+            headers: {
+                Authorization: `Bearer ${token}`,
+                Accept: "application/vnd.github+json",
+                "Content-Type": "application/json",
+                "User-Agent": "DeployMind-Backend",
+                "X-GitHub-Api-Version": GITHUB_API_VERSION
+            },
+            body: body ? JSON.stringify(body) : undefined,
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+        });
+    } catch (err) {
+        if (err && (err.name === "TimeoutError" || err.name === "AbortError")) {
+            throw new GitHubServiceError(
+                "GitHub API request timed out.",
+                504,
+                "TIMEOUT_ERROR"
+            );
+        }
+
+        const causeCode = err && err.cause && err.cause.code ? ` (${err.cause.code})` : "";
+        throw new GitHubServiceError(
+            `Network error communicating with GitHub API${causeCode}.`,
+            503,
+            "NETWORK_ERROR"
+        );
+    }
+
+    const rawText = await response.text();
+    let data = null;
+    if (rawText) {
+        try {
+            data = JSON.parse(rawText);
+        } catch {
+            data = { message: rawText };
+        }
+    }
+
+    if (!response.ok) {
+        throw classifyGitHubError(response.status, data, response.headers);
+    }
+
+    return {
+        data,
+        status: response.status,
+        headers: response.headers
+    };
+};
+
+const githubRequest = async (endpoint, method = "GET", body = undefined) => {
+    const { data } = await githubRequestWithMeta(endpoint, method, body);
+    return data;
+};
+
+const formatRepository = (repo, org) => ({
+    repositoryId: repo.id,
+    name: repo.name,
+    fullName: repo.full_name,
+    owner: repo.owner ? repo.owner.login : org,
+    url: repo.html_url,
+    cloneUrl: repo.clone_url,
+    defaultBranch: repo.default_branch,
+    private: Boolean(repo.private),
+    visibility: repo.visibility || (repo.private ? "private" : "public"),
+    description: repo.description || null,
+    permissions: repo.permissions || null,
+    createdAt: repo.created_at,
+    updatedAt: repo.updated_at
+});
+
+const buildRepoActionResult = (repo, org, { message, creationStatus, created }) => ({
+    success: true,
+    message,
+    creationStatus,
+    created,
+    ...formatRepository(repo, org),
+    repositoryName: repo.name,
+    repositoryUrl: repo.html_url
+});
+
+// Test GitHub Connection
+export const testConnection = async () => {
+    const { org } = getGitHubConfig();
+
+    const { data: user, headers: userHeaders } = await githubRequestWithMeta("/user");
+    const { data: organization } = await githubRequestWithMeta(
+        `/orgs/${encodeURIComponent(org)}`
+    );
+
+    let projectsRepository;
+    try {
+        const projectsRepo = await githubRequest(
+            `/repos/${encodeURIComponent(org)}/projects`
+        );
+        projectsRepository = {
+            accessible: true,
+            ...formatRepository(projectsRepo, org)
+        };
+    } catch (error) {
+        projectsRepository = {
+            accessible: false,
+            status: error.status || 500,
+            code: error.code || "GITHUB_ERROR",
+            message: error.message
+        };
+    }
+
+    const oauthScopesHeader = userHeaders.get("x-oauth-scopes");
+    const scopes = oauthScopesHeader
+        ? oauthScopesHeader.split(",").map((s) => s.trim()).filter(Boolean)
+        : [];
+    const tokenType = oauthScopesHeader !== null ? "classic" : "fine-grained";
+
+    const permissions = tokenType === "classic"
+        ? {
+            tokenType,
+            scopes,
+            canCreatePrivateRepos: scopes.includes("repo"),
+            canCreatePublicRepos: scopes.includes("repo") || scopes.includes("public_repo")
+        }
+        : {
+            tokenType,
+            scopes: [],
+            projectsRepoAdmin: Boolean(
+                projectsRepository.accessible &&
+                projectsRepository.permissions &&
+                projectsRepository.permissions.admin
+            ),
+            note: "Fine-grained PATs do not expose organization repository creation scopes in response headers; creation permission is verified by GitHub on repository creation."
+        };
+
+    return {
+        success: true,
+        message: "GitHub authentication successful",
+        authenticatedUser: user.login,
+        organization: organization.login,
+        organizationName: organization.name || organization.login,
+        organizationUrl: organization.html_url,
+        projectsRepository,
+        permissions,
+        rateLimit: parseRateLimit(userHeaders)
+    };
+};
+
+// List Organization Repositories
+export const listRepositories = async () => {
+    const { org } = getGitHubConfig();
+    const allRepos = [];
+    const maxPages = 50;
+
+    for (let page = 1; page <= maxPages; page += 1) {
+        const { data, headers } = await githubRequestWithMeta(
+            `/orgs/${encodeURIComponent(org)}/repos?per_page=100&type=all&sort=updated&page=${page}`
+        );
+
+        if (!Array.isArray(data) || data.length === 0) {
+            break;
+        }
+
+        allRepos.push(...data);
+
+        const linkHeader = headers.get("link") || "";
+        if (!linkHeader.includes('rel="next"') && data.length < 100) {
+            break;
+        }
+    }
+
+    return {
+        success: true,
+        organization: org,
+        count: allRepos.length,
+        repositories: allRepos.map((repo) => formatRepository(repo, org))
+    };
+};
+
+// Get Single Repository Details
+export const getRepository = async (repoName) => {
+    const { org } = getGitHubConfig();
+    const repo = await githubRequest(
+        `/repos/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}`
+    );
+
+    return {
+        success: true,
+        ...formatRepository(repo, org)
+    };
+};
+
+// Create Repository (Idempotent for /api/github/create-repo; supports visibility)
+export const createRepository = async (name, options = {}) => {
+    const { org } = getGitHubConfig();
+    const { visibility, private: explicitPrivate } = options;
+    const isPrivate = explicitPrivate !== undefined
+        ? Boolean(explicitPrivate)
+        : visibility !== undefined
+            ? visibility !== "public"
+            : false;
+
+    try {
+        const existingRepo = await githubRequest(
+            `/repos/${encodeURIComponent(org)}/${encodeURIComponent(name)}`
+        );
+
+        return buildRepoActionResult(existingRepo, org, {
+            message: "Repository already exists",
+            creationStatus: "already_exists",
+            created: false
+        });
+    } catch (error) {
+        if (error.status !== 404) {
+            throw error;
+        }
+    }
+
+    try {
+        const repo = await githubRequest(
+            `/orgs/${encodeURIComponent(org)}/repos`,
+            "POST",
+            {
+                name,
+                description: "Automatically created by DeployMind",
+                private: isPrivate,
+                auto_init: true
+            }
+        );
+
+        return buildRepoActionResult(repo, org, {
+            message: "Repository created successfully",
+            creationStatus: "created",
+            created: true
+        });
+    } catch (error) {
+        // Handle race condition if the repository was created between check and POST
+        if (error.code === "DUPLICATE_REPOSITORY") {
+            const existingRepo = await githubRequest(
+                `/repos/${encodeURIComponent(org)}/${encodeURIComponent(name)}`
+            );
+
+            return buildRepoActionResult(existingRepo, org, {
+                message: "Repository already exists",
+                creationStatus: "already_exists",
+                created: false
+            });
+        }
+
+        throw error;
+    }
+};
+
+const getRetrySigningKey = () => {
+    const { token } = getGitHubConfig();
+    return crypto.createHash("sha256").update(`deploymind-retry:${token}`).digest();
+};
+
+export const createRetryToken = (payload) => {
+    const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+    const signature = crypto
+        .createHmac("sha256", getRetrySigningKey())
+        .update(encodedPayload)
+        .digest("base64url");
+    return `${encodedPayload}.${signature}`;
+};
+
+export const verifyRetryToken = (retryToken, expectedName) => {
+    if (typeof retryToken !== "string" || !retryToken.includes(".")) {
+        throw new GitHubServiceError(
+            "Invalid retry token format.",
+            403,
+            "INVALID_RETRY_TOKEN"
+        );
+    }
+
+    const [encodedPayload, providedSignature] = retryToken.split(".");
+    if (!encodedPayload || !providedSignature) {
+        throw new GitHubServiceError(
+            "Invalid retry token format.",
+            403,
+            "INVALID_RETRY_TOKEN"
+        );
+    }
+
+    const expectedSignature = crypto
+        .createHmac("sha256", getRetrySigningKey())
+        .update(encodedPayload)
+        .digest("base64url");
+
+    const sigBufferA = Buffer.from(providedSignature, "utf8");
+    const sigBufferB = Buffer.from(expectedSignature, "utf8");
+    if (
+        sigBufferA.length !== sigBufferB.length ||
+        !crypto.timingSafeEqual(sigBufferA, sigBufferB)
+    ) {
+        throw new GitHubServiceError(
+            "Retry token verification failed: repository ownership could not be verified.",
+            403,
+            "INVALID_RETRY_TOKEN"
+        );
+    }
+
+    let payload;
+    try {
+        payload = JSON.parse(Buffer.from(encodedPayload, "base64url").toString("utf8"));
+    } catch {
+        throw new GitHubServiceError(
+            "Invalid retry token payload.",
+            403,
+            "INVALID_RETRY_TOKEN"
+        );
+    }
+
+    const { org } = getGitHubConfig();
+    if (
+        !payload ||
+        payload.org !== org ||
+        payload.name !== expectedName ||
+        !payload.repositoryId ||
+        !payload.issuedAt ||
+        Date.now() - payload.issuedAt > RETRY_TOKEN_TTL_MS
+    ) {
+        throw new GitHubServiceError(
+            "Retry token is expired or does not match the requested repository.",
+            403,
+            "INVALID_RETRY_TOKEN"
+        );
+    }
+
+    return payload;
+};
+
+// Create a brand-new repo for project upload (rejects unrelated existing repos; supports controlled retry)
+export const prepareRepositoryForUpload = async (name, visibility = "private", retryToken = null) => {
+    const { org } = getGitHubConfig();
+
+    if (retryToken) {
+        const retryPayload = verifyRetryToken(retryToken, name);
+        let existingRepo;
+        try {
+            existingRepo = await githubRequest(
+                `/repos/${encodeURIComponent(org)}/${encodeURIComponent(name)}`
+            );
+        } catch (error) {
+            if (error.status === 404) {
+                throw new GitHubServiceError(
+                    `Repository "${name}" from original upload operation no longer exists.`,
+                    404,
+                    "RETRY_REPOSITORY_NOT_FOUND"
+                );
+            }
+            throw error;
+        }
+
+        if (existingRepo.id !== retryPayload.repositoryId) {
+            throw new GitHubServiceError(
+                "Existing repository does not match the original upload operation.",
+                403,
+                "RETRY_OWNERSHIP_MISMATCH"
+            );
+        }
+
+        return buildRepoActionResult(existingRepo, org, {
+            message: "Reusing repository from previous upload operation",
+            creationStatus: "reused",
+            created: false
+        });
+    }
+
+    // Reject existing repositories when not performing a verified retry
+    let existingRepo = null;
+    try {
+        existingRepo = await githubRequest(
+            `/repos/${encodeURIComponent(org)}/${encodeURIComponent(name)}`
+        );
+    } catch (error) {
+        if (error.status !== 404) {
+            throw error;
+        }
+    }
+
+    if (existingRepo) {
+        throw new GitHubServiceError(
+            `Repository "${name}" already exists in organization "${org}". Existing repositories cannot be overwritten.`,
+            409,
+            "REPOSITORY_ALREADY_EXISTS",
+            {
+                existingRepositoryId: existingRepo.id,
+                existingRepositoryUrl: existingRepo.html_url
+            }
+        );
+    }
+
+    const isPrivate = visibility !== "public";
+    const repo = await githubRequest(
+        `/orgs/${encodeURIComponent(org)}/repos`,
+        "POST",
+        {
+            name,
+            description: "Automatically created by DeployMind",
+            private: isPrivate,
+            auto_init: true
+        }
+    );
+
+    return buildRepoActionResult(repo, org, {
+        message: "Repository created successfully",
+        creationStatus: "created",
+        created: true
+    });
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const getBranchRefWithRetry = async (org, repoName, branch) => {
+    const encodedOrg = encodeURIComponent(org);
+    const encodedRepo = encodeURIComponent(repoName);
+    const encodedBranch = encodeURIComponent(branch);
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+            return await githubRequest(
+                `/repos/${encodedOrg}/${encodedRepo}/git/ref/heads/${encodedBranch}`
+            );
+        } catch (error) {
+            // GitHub may return 409 (empty) or 404 briefly right after auto_init creation
+            if ((error.status === 409 || error.status === 404) && attempt < 2) {
+                await sleep(500);
+                continue;
+            }
+            throw error;
+        }
+    }
+
+    return null;
+};
+
+const createBlobsInBatches = async (org, repoName, files, batchSize = 5) => {
+    const encodedOrg = encodeURIComponent(org);
+    const encodedRepo = encodeURIComponent(repoName);
+    const treeItems = [];
+
+    for (let i = 0; i < files.length; i += batchSize) {
+        const batch = files.slice(i, i + batchSize);
+        const batchResults = await Promise.all(
+            batch.map(async (file) => {
+                const blob = await githubRequest(
+                    `/repos/${encodedOrg}/${encodedRepo}/git/blobs`,
+                    "POST",
+                    {
+                        content: file.content.toString("base64"),
+                        encoding: "base64"
+                    }
+                );
+
+                return {
+                    path: file.relativePath,
+                    mode: "100644",
+                    type: "blob",
+                    sha: blob.sha
+                };
+            })
+        );
+        treeItems.push(...batchResults);
+    }
+
+    return treeItems;
+};
+
+// Upload extracted files to a GitHub repository in a single commit via Git Data API
+export const uploadFilesToRepository = async (
+    repoName,
+    files,
+    defaultBranch = "main",
+    commitMessage = "Initial project upload via DeployMind"
+) => {
+    const { org } = getGitHubConfig();
+    const encodedOrg = encodeURIComponent(org);
+    const encodedRepo = encodeURIComponent(repoName);
+    const branch = defaultBranch || "main";
+
+    let parentCommitSha = null;
+    let baseTreeSha = null;
+    let remainingFiles = files;
+
+    try {
+        const branchRef = await getBranchRefWithRetry(org, repoName, branch);
+        parentCommitSha = branchRef.object.sha;
+
+        const parentCommit = await githubRequest(
+            `/repos/${encodedOrg}/${encodedRepo}/git/commits/${parentCommitSha}`
+        );
+        baseTreeSha = parentCommit.tree.sha;
+    } catch (error) {
+        // Handle truly empty repository (no commits/refs yet) via Contents API bootstrap
+        if (error.status === 409 || error.status === 404) {
+            const [firstFile, ...restFiles] = files;
+            const encodedFirstPath = firstFile.relativePath
+                .split("/")
+                .map((segment) => encodeURIComponent(segment))
+                .join("/");
+
+            const initResult = await githubRequest(
+                `/repos/${encodedOrg}/${encodedRepo}/contents/${encodedFirstPath}`,
+                "PUT",
+                {
+                    message: commitMessage,
+                    content: firstFile.content.toString("base64"),
+                    branch
+                }
+            );
+
+            if (restFiles.length === 0) {
+                return {
+                    commitSha: initResult.commit.sha,
+                    branch,
+                    uploadedFilesCount: 1,
+                    uploadedFiles: [firstFile.relativePath]
+                };
+            }
+
+            parentCommitSha = initResult.commit.sha;
+            baseTreeSha = initResult.commit.tree.sha;
+            remainingFiles = restFiles;
+        } else {
+            throw error;
+        }
+    }
+
+    const treeItems = await createBlobsInBatches(org, repoName, remainingFiles);
+
+    const newTree = await githubRequest(
+        `/repos/${encodedOrg}/${encodedRepo}/git/trees`,
+        "POST",
+        {
+            base_tree: baseTreeSha,
+            tree: treeItems
+        }
+    );
+
+    const newCommit = await githubRequest(
+        `/repos/${encodedOrg}/${encodedRepo}/git/commits`,
+        "POST",
+        {
+            message: commitMessage,
+            tree: newTree.sha,
+            parents: [parentCommitSha]
+        }
+    );
+
+    await githubRequest(
+        `/repos/${encodedOrg}/${encodedRepo}/git/refs/heads/${encodeURIComponent(branch)}`,
+        "PATCH",
+        {
+            sha: newCommit.sha,
+            force: false
+        }
+    );
+
+    return {
+        commitSha: newCommit.sha,
+        branch,
+        uploadedFilesCount: files.length,
+        uploadedFiles: files.map((file) => file.relativePath)
+    };
+};
+
+/**
+ * Deletes a repository strictly within the configured GitHub organization
+ * using official DELETE /repos/{owner}/{repo} (expects 204 No Content).
+ * Refuses deletion if owner, organization, or repository ID does not match.
+ * Does NOT expand token permissions and treats ambiguous 404 safely as failure/uncertain.
+ */
+export const deleteRepository = async ({
+    owner,
+    repoName,
+    expectedRepositoryId
+} = {}) => {
+    const { org } = getGitHubConfig();
+
+    if (typeof owner !== "string" || !owner.trim() || owner.trim().toLowerCase() !== org.toLowerCase()) {
+        throw new GitHubServiceError(
+            "Repository owner does not match the managed GitHub organization. Deletion refused for safety.",
+            403,
+            "REPOSITORY_OUTSIDE_MANAGED_ORG"
+        );
+    }
+
+    if (typeof repoName !== "string" || !repoName.trim()) {
+        throw new GitHubServiceError(
+            "Repository name is required.",
+            400,
+            "INVALID_REPOSITORY_NAME"
+        );
+    }
+
+    if (!Number.isInteger(expectedRepositoryId) || expectedRepositoryId <= 0) {
+        throw new GitHubServiceError(
+            "Verified GitHub repository ID is required before deletion.",
+            400,
+            "MISSING_REPOSITORY_IDENTITY"
+        );
+    }
+
+    const encodedOrg = encodeURIComponent(org);
+    const encodedRepo = encodeURIComponent(repoName.trim());
+
+    let repoInfo;
+    try {
+        repoInfo = await githubRequest(`/repos/${encodedOrg}/${encodedRepo}`);
+    } catch (error) {
+        if (error && error.status === 404) {
+            throw new GitHubServiceError(
+                `GitHub repository "${org}/${repoName}" could not be verified (not found or token lacks access).`,
+                404,
+                "GITHUB_REPO_UNVERIFIED"
+            );
+        }
+        throw error;
+    }
+
+    if (repoInfo.id !== expectedRepositoryId) {
+        throw new GitHubServiceError(
+            "GitHub repository ID does not match stored project metadata. Deletion refused for safety.",
+            403,
+            "REPOSITORY_IDENTITY_MISMATCH"
+        );
+    }
+
+    if (!repoInfo.owner || String(repoInfo.owner.login).toLowerCase() !== org.toLowerCase()) {
+        throw new GitHubServiceError(
+            "GitHub repository owner could not be confirmed inside the managed organization.",
+            403,
+            "REPOSITORY_OUTSIDE_MANAGED_ORG"
+        );
+    }
+
+    const { status } = await githubRequestWithMeta(
+        `/repos/${encodedOrg}/${encodedRepo}`,
+        "DELETE"
+    );
+
+    if (status !== 204 && status !== 200) {
+        throw new GitHubServiceError(
+            `Unexpected status (${status}) returned by GitHub while deleting repository.`,
+            502,
+            "GITHUB_DELETE_UNEXPECTED_STATUS"
+        );
+    }
+
+    return {
+        status: "deleted",
+        owner: org,
+        name: repoName.trim(),
+        repositoryId: expectedRepositoryId,
+        verified: true
+    };
+};

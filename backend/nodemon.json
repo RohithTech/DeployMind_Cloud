@@ -1,0 +1,17 @@
+{
+    "watch": [
+        "server.js",
+        "controllers",
+        "middleware",
+        "routes",
+        "services",
+        "utils"
+    ],
+    "ext": "js,json",
+    "ignore": [
+        "temp/**",
+        "**/temp/**",
+        "node_modules/**",
+        "**/*.zip"
+    ]
+}

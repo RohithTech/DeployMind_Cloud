@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none">
+  <defs>
+    <linearGradient id="cloud" x1="17" y1="18" x2="75" y2="57" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#DDF2FF"/>
+      <stop offset="1" stop-color="#75B4FF"/>
+    </linearGradient>
+  </defs>
+  <circle cx="48" cy="49" r="43" fill="#EFF7FF"/>
+  <ellipse cx="48" cy="82" fill="#4D8BCD" fill-opacity=".16" rx="27" ry="5"/>
+  <path d="M19 41c0-9 7-16 16-16 2-9 10-15 20-15 12 0 21 9 21 21 8 1 14 7 14 15 0 9-7 16-16 16H35c-9 0-16-7-16-16 0-2 0-3 1-5Z" fill="url(#cloud)" stroke="#68A1E8" stroke-width="2.5"/>
+  <path d="M32 36c3-5 8-8 14-8" stroke="#FFF" stroke-linecap="round" stroke-width="4"/>
+  <rect x="29" y="50" width="42" height="12" rx="4" fill="#8B7BE7" stroke="#6251C4" stroke-width="2"/>
+  <rect x="29" y="64" width="42" height="12" rx="4" fill="#A79AF1" stroke="#6251C4" stroke-width="2"/>
+  <circle cx="37" cy="56" r="2" fill="#D7F9E8"/>
+  <circle cx="37" cy="70" r="2" fill="#D7F9E8"/>
+  <path d="M45 56h17m-17 14h17" stroke="#E6E3FF" stroke-linecap="round" stroke-width="2"/>
+</svg>
