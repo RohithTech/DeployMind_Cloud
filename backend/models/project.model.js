@@ -395,6 +395,92 @@ const projectSchema = new mongoose.Schema(
             type: Date,
             default: null
         },
+        latestVersionId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "ProjectVersion",
+            default: null
+        },
+        latestVersionNumber: {
+            type: Number,
+            default: 0,
+            min: [0, "latestVersionNumber cannot be negative."]
+        },
+        sourceUpdate: {
+            status: {
+                type: String,
+                enum: ["idle", "processing", "db_pending", "failed"],
+                default: "idle"
+            },
+            operationId: {
+                type: String,
+                default: null,
+                trim: true,
+                maxlength: 80
+            },
+            lockExpiresAt: {
+                type: Date,
+                default: null
+            },
+            pendingCommitSha: {
+                type: String,
+                default: null,
+                trim: true,
+                maxlength: 64
+            },
+            pendingTreeSha: {
+                type: String,
+                default: null,
+                trim: true,
+                maxlength: 64
+            },
+            expectedCommitSha: {
+                type: String,
+                default: null,
+                trim: true,
+                maxlength: 64
+            },
+            expectedVersionNumber: {
+                type: Number,
+                default: null
+            },
+            operationType: {
+                type: String,
+                enum: ["upload", "rollback", null],
+                default: null
+            },
+            targetVersionId: {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: "ProjectVersion",
+                default: null
+            },
+            targetVersionNumber: {
+                type: Number,
+                default: null
+            },
+            lastError: {
+                type: String,
+                default: null,
+                trim: true,
+                maxlength: 500
+            }
+        },
+        deploymentSettings: {
+            autoDeploy: {
+                enabled: {
+                    type: Boolean,
+                    default: false
+                },
+                providers: {
+                    type: [String],
+                    enum: ["render", "cloudflare"],
+                    default: () => []
+                },
+                updatedAt: {
+                    type: Date,
+                    default: null
+                }
+            }
+        },
         deletion: {
             type: deletionCleanupSchema,
             default: () => ({})

@@ -9,6 +9,7 @@ import {
   Pin,
   PinOff,
   Trash2,
+  UploadCloud,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -22,6 +23,7 @@ import {
 export const ProjectActionsMenu = ({
   project,
   onEditProject,
+  onUploadVersion,
   onTogglePin,
   isPinPending = false,
   onRestoreProject,
@@ -41,13 +43,37 @@ export const ProjectActionsMenu = ({
   const hasWebsiteUrl = Boolean(project?.websiteUrl)
   const canEdit =
     !isArchived && hasProjectId && typeof onEditProject === 'function'
+  const cleanupStatus = project?.deletion?.cleanupStatus || null
+  const isCleanupBlocking =
+    cleanupStatus === 'processing' ||
+    cleanupStatus === 'partially_completed' ||
+    cleanupStatus === 'failed' ||
+    cleanupStatus === 'uncertain'
+  const isUploadEligibleStatus = lifecycleStatus === 'active'
+  const isSourceUpdateBlocking = Boolean(
+    project?.sourceUpdate?.isBusy || project?.sourceUpdate?.requiresRecovery
+  )
+  const canShowUploadVersion =
+    hasProjectId &&
+    !isArchived &&
+    !isCleanupBlocking &&
+    !isSourceUpdateBlocking &&
+    isUploadEligibleStatus &&
+    (typeof onUploadVersion === 'function' || Boolean(project?.githubUrl))
   const canTogglePin =
     !isArchived && hasProjectId && typeof onTogglePin === 'function'
   const canRestore =
     isArchived && hasProjectId && typeof onRestoreProject === 'function'
   const canDelete = hasProjectId && typeof onDeleteProject === 'function'
   const hasAnyAction =
-    canView || canEdit || canTogglePin || canRestore || hasGitHubUrl || hasWebsiteUrl || canDelete
+    canView ||
+    canEdit ||
+    canShowUploadVersion ||
+    canTogglePin ||
+    canRestore ||
+    hasGitHubUrl ||
+    hasWebsiteUrl ||
+    canDelete
   const label = project?.name
     ? `More actions for ${project.name}`
     : 'More project actions'
@@ -104,6 +130,28 @@ export const ProjectActionsMenu = ({
           </DropdownMenuItem>
         ) : null}
 
+        {canShowUploadVersion ? (
+          typeof onUploadVersion === 'function' ? (
+            <DropdownMenuItem
+              onSelect={() => onUploadVersion(project)}
+              className="min-h-11 cursor-pointer sm:min-h-8"
+            >
+              <UploadCloud className="size-4" aria-hidden="true" />
+              <span>Upload New Version</span>
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem asChild>
+              <Link
+                to={`/projects/${encodeURIComponent(project.id)}?action=upload-version`}
+                className="min-h-11 cursor-pointer sm:min-h-8"
+              >
+                <UploadCloud className="size-4" aria-hidden="true" />
+                <span>Upload New Version</span>
+              </Link>
+            </DropdownMenuItem>
+          )
+        ) : null}
+
         {canTogglePin ? (
           <DropdownMenuItem
             disabled={isPinPending}
@@ -158,7 +206,7 @@ export const ProjectActionsMenu = ({
         ) : null}
 
         {canDelete &&
-        (canView || canEdit || canTogglePin || canRestore || hasGitHubUrl || hasWebsiteUrl) ? (
+        (canView || canEdit || canShowUploadVersion || canTogglePin || canRestore || hasGitHubUrl || hasWebsiteUrl) ? (
           <DropdownMenuSeparator />
         ) : null}
 

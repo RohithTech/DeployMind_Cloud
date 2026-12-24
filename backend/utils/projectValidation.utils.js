@@ -39,6 +39,8 @@ const PROTECTED_PROJECT_FIELDS = new Set([
     "archivedBy",
     "isPinned",
     "pinnedAt",
+    "sourceUpdate",
+    "deploymentSettings",
     "deletion",
     "deletedAt",
     "createdAt",
@@ -47,6 +49,7 @@ const PROTECTED_PROJECT_FIELDS = new Set([
     "role",
     "isAdmin",
     "latestVersionId",
+    "latestVersionNumber",
     "latestAnalysisId",
     "latestDeploymentId"
 ]);
@@ -620,6 +623,78 @@ export const validateDeleteProjectInput = (rawBody) => {
     };
 };
 
+export const summarizeSourceUpdate = (sourceUpdate, now = new Date()) => {
+    const raw = sourceUpdate && typeof sourceUpdate === "object" ? sourceUpdate : {};
+    const status = typeof raw.status === "string" ? raw.status : "idle";
+    const hasPendingCommit = typeof raw.pendingCommitSha === "string" && raw.pendingCommitSha.trim().length > 0;
+    const lockExpiresAt = raw.lockExpiresAt ? new Date(raw.lockExpiresAt) : null;
+    const lockActive = Boolean(
+        status === "processing" &&
+        lockExpiresAt instanceof Date &&
+        !Number.isNaN(lockExpiresAt.getTime()) &&
+        lockExpiresAt.getTime() > now.getTime()
+    );
+    const lockExpired = Boolean(status === "processing" && !lockActive);
+
+    if (status === "db_pending" && hasPendingCommit) {
+        return {
+            status: "db_pending",
+            isBusy: false,
+            requiresRecovery: true,
+            canReconcile: true,
+            isUncertain: false
+        };
+    }
+
+    if (lockActive) {
+        return {
+            status: "processing",
+            isBusy: true,
+            requiresRecovery: false,
+            canReconcile: false,
+            isUncertain: false
+        };
+    }
+
+    if (lockExpired && hasPendingCommit) {
+        return {
+            status: "db_pending",
+            isBusy: false,
+            requiresRecovery: true,
+            canReconcile: true,
+            isUncertain: true
+        };
+    }
+
+    if (lockExpired && !hasPendingCommit) {
+        return {
+            status: "uncertain",
+            isBusy: false,
+            requiresRecovery: true,
+            canReconcile: false,
+            isUncertain: true
+        };
+    }
+
+    if (status === "failed") {
+        return {
+            status: hasPendingCommit ? "db_pending" : "failed",
+            isBusy: false,
+            requiresRecovery: hasPendingCommit,
+            canReconcile: hasPendingCommit,
+            isUncertain: false
+        };
+    }
+
+    return {
+        status: "idle",
+        isBusy: false,
+        requiresRecovery: false,
+        canReconcile: false,
+        isUncertain: false
+    };
+};
+
 export const formatProjectResponse = (project) => {
     if (!project) {
         return null;
@@ -679,6 +754,20 @@ export const formatProjectResponse = (project) => {
         archivedBy: src.archivedBy ? String(src.archivedBy) : null,
         isPinned: Boolean(src.isPinned),
         pinnedAt: src.pinnedAt ?? null,
+        latestVersionId: src.latestVersionId ? String(src.latestVersionId) : null,
+        latestVersionNumber: Number.isInteger(src.latestVersionNumber) ? src.latestVersionNumber : 0,
+        sourceUpdate: summarizeSourceUpdate(src.sourceUpdate),
+        deploymentSettings: {
+            autoDeploy: {
+                enabled: Boolean(src.deploymentSettings?.autoDeploy?.enabled),
+                providers: Array.isArray(src.deploymentSettings?.autoDeploy?.providers)
+                    ? src.deploymentSettings.autoDeploy.providers.filter(
+                        (p) => p === "render" || p === "cloudflare"
+                    )
+                    : [],
+                updatedAt: src.deploymentSettings?.autoDeploy?.updatedAt ?? null
+            }
+        },
         deletion: src.deletion && src.deletion.cleanupStatus && src.deletion.cleanupStatus !== "idle"
             ? {
                 cleanupStatus: src.deletion.cleanupStatus,

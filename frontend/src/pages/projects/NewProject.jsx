@@ -28,6 +28,7 @@ import {
 } from '@/components/ui/dialog'
 import { useAuth } from '@/hooks/useAuth'
 import { useUnsavedChanges } from '@/hooks/useUnsavedChanges'
+import { useNotificationStore } from '@/store/notificationStore'
 import {
   analyzeProject,
   buildConfigDiff,
@@ -502,6 +503,19 @@ export const NewProject = ({ onContinueToDeploy }) => {
       setCreateStatus('success')
       setCreateStage('creating')
       invalidateUserProjectQueries()
+
+      if (finalProject?.id && user?.id) {
+        useNotificationStore.getState().addNotification({
+          userId: user.id,
+          type: 'project_created',
+          severity: 'success',
+          title: 'Project created',
+          message: `${finalProject.name || 'Your project'} is ready for publishing.`,
+          projectId: finalProject.id,
+          target: `/projects/${encodeURIComponent(finalProject.id)}`,
+          dedupeKey: `project:${finalProject.id}:created`,
+        })
+      }
 
       // Release the original ZIP File from memory once upload and config save are confirmed
       if (!patchFailed) {

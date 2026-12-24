@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
 export const RenderLogo = ({ className }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
     <path
-      fill="#0F172A"
+      fill="currentColor"
       d="M17.4 2.5a4.6 4.6 0 0 0-4.5 3.6c-.4 1.9-2.1 3.3-4.1 3.3H5.2A2.2 2.2 0 0 0 3 11.6v9.9h5.6v-5.7a2.1 2.1 0 0 1 2.1-2.1h6.7a4.6 4.6 0 0 0 4.6-4.6V7.1a4.6 4.6 0 0 0-4.6-4.6z"
     />
   </svg>
@@ -46,7 +46,7 @@ export const HostingProviderBadge = ({ provider, className }) => {
     return (
       <span
         className={cn(
-          'inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-900 whitespace-nowrap',
+          'inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-900 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-100',
           className
         )}
       >
@@ -60,7 +60,7 @@ export const HostingProviderBadge = ({ provider, className }) => {
     return (
       <span
         className={cn(
-          'inline-flex h-7 items-center gap-1.5 rounded-md border border-orange-200/80 bg-orange-50/70 px-2.5 text-xs font-medium text-slate-900 whitespace-nowrap',
+          'inline-flex h-7 items-center gap-1.5 rounded-md border border-orange-200/80 bg-orange-50/70 px-2.5 text-xs font-medium text-slate-900 whitespace-nowrap dark:border-orange-500/35 dark:bg-orange-500/12 dark:text-orange-100',
           className
         )}
       >

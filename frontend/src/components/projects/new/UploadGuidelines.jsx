@@ -16,7 +16,7 @@ const ZIP_GUIDE_STEPS = [
   'Delete node_modules, dist/build folders, and any private .env files.',
   'Select all remaining project files (or the main project folder).',
   'Right-click and choose "Compress to ZIP file" (Windows/macOS).',
-  'Check that the ZIP file is smaller than 20 MB, then upload it here.',
+  `Check that the ZIP file is smaller than ${MAX_UPLOAD_SIZE_LABEL}, then upload it here.`,
 ]
 
 export const UploadGuidelines = () => {

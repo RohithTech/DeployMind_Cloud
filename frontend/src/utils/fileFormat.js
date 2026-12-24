@@ -1,6 +1,9 @@
-// Matches backend/utils/fileValidator.js MAX_UPLOAD_SIZE_BYTES
-export const MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024 // 20 MB
-export const MAX_UPLOAD_SIZE_LABEL = '20 MB'
+// Default client-side limits matching backend/utils/uploadConfig.js
+// Server limits from GET /api/projects/upload-config remain authoritative.
+export const MAX_UPLOAD_SIZE_BYTES = 1024 * 1024 * 1024 // 1 GB
+export const MAX_UPLOAD_SIZE_LABEL = '1 GB'
+export const MAX_SOURCE_FILES = 25000
+export const MAX_SOURCE_FILE_SIZE_LABEL = '95 MB'
 
 export const ACCEPTED_ZIP_MIME_TYPES = new Set([
   'application/zip',
@@ -23,14 +26,29 @@ export const formatFileSize = (bytes) => {
   }
 
   const mb = kb / 1024
-  return `${mb.toFixed(mb >= 10 ? 1 : 2)} MB`
+  if (mb < 1024) {
+    return `${mb.toFixed(mb >= 10 ? 1 : 2)} MB`
+  }
+
+  const gb = mb / 1024
+  return `${gb.toFixed(gb >= 10 ? 1 : 2)} GB`
 }
 
 /**
  * Preliminary client-side ZIP validation mirroring backend/utils/fileValidator.js.
  * Does NOT extract or inspect ZIP contents; server-side validation remains authoritative.
  */
-export const validateZipFile = (file) => {
+export const validateZipFile = (file, serverLimits = null) => {
+  const maxBytes =
+    typeof serverLimits?.maxUploadSizeBytes === 'number' &&
+    serverLimits.maxUploadSizeBytes > 0
+      ? serverLimits.maxUploadSizeBytes
+      : MAX_UPLOAD_SIZE_BYTES
+  const maxLabel =
+    typeof serverLimits?.maxUploadSizeLabel === 'string' &&
+    serverLimits.maxUploadSizeLabel.trim()
+      ? serverLimits.maxUploadSizeLabel.trim()
+      : formatFileSize(maxBytes)
   if (!file) {
     return {
       valid: false,
@@ -73,11 +91,11 @@ export const validateZipFile = (file) => {
     }
   }
 
-  if (file.size > MAX_UPLOAD_SIZE_BYTES) {
+  if (file.size > maxBytes) {
     return {
       valid: false,
       code: 'FILE_TOO_LARGE',
-      message: `The selected ZIP file (${formatFileSize(file.size)}) exceeds the ${MAX_UPLOAD_SIZE_LABEL} limit.`,
+      message: `The selected ZIP file (${formatFileSize(file.size)}) exceeds the ${maxLabel} limit.`,
     }
   }
 

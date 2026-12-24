@@ -159,6 +159,12 @@ export const ProjectsTable = ({
                             />
                           ) : null}
                           <span>{project.name}</span>
+                          {Number.isInteger(project.latestVersionNumber) &&
+                          project.latestVersionNumber > 0 ? (
+                            <span className="shrink-0 rounded-full border border-violet-200 bg-accent/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-primary">
+                              v{project.latestVersionNumber}
+                            </span>
+                          ) : null}
                         </Link>
                       ) : (
                         <p className="break-all font-medium text-foreground">

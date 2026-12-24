@@ -290,6 +290,23 @@ export const mapProjectForDashboard = (project) => {
     archivedAt: project.archivedAt ?? null,
     isPinned: Boolean(project.isPinned),
     pinnedAt: project.pinnedAt ?? null,
+    latestVersionId: project.latestVersionId ? String(project.latestVersionId) : null,
+    latestVersionNumber: Number.isInteger(project.latestVersionNumber)
+      ? project.latestVersionNumber
+      : 0,
+    sourceUpdate:
+      project.sourceUpdate && typeof project.sourceUpdate === 'object'
+        ? {
+            status:
+              typeof project.sourceUpdate.status === 'string'
+                ? project.sourceUpdate.status
+                : 'idle',
+            isBusy: Boolean(project.sourceUpdate.isBusy),
+            requiresRecovery: Boolean(project.sourceUpdate.requiresRecovery),
+            canReconcile: Boolean(project.sourceUpdate.canReconcile),
+            isUncertain: Boolean(project.sourceUpdate.isUncertain),
+          }
+        : null,
     updatedAt: project.updatedAt ?? project.createdAt ?? null,
     createdAt: project.createdAt ?? null,
   }
@@ -310,7 +327,13 @@ const ANALYSIS_TIMEOUT_MS = 60000
 const ANALYSIS_ERROR_MESSAGES = {
   MISSING_ZIP_FILE: 'Please select a .zip archive before starting analysis.',
   UNSUPPORTED_FILE_TYPE: 'Only .zip archives are allowed. Please choose a valid ZIP file.',
-  FILE_TOO_LARGE: 'The uploaded ZIP file exceeds the 20 MB server limit.',
+  FILE_TOO_LARGE: 'The uploaded ZIP file exceeds the server upload size limit.',
+  TOO_MANY_FILES:
+    'The ZIP archive contains too many eligible source files. Remove unnecessary generated folders and try again.',
+  TOO_MANY_ZIP_ENTRIES:
+    'The ZIP archive contains too many raw entries. Remove node_modules before creating the ZIP file.',
+  SOURCE_FILE_TOO_LARGE:
+    'An individual source file exceeds the per-file size limit supported by GitHub (95 MB).',
   UNEXPECTED_FILE_FIELD: 'Invalid upload request format. Please try again.',
   INVALID_ZIP: 'The selected ZIP archive is empty or corrupted.',
   INVALID_ZIP_SIGNATURE: 'The selected file is not a valid ZIP archive.',
@@ -597,7 +620,7 @@ export const analyzeProject = async (file, options = {}) => {
   }
 }
 
-const UPLOAD_TIMEOUT_MS = 120000
+const UPLOAD_TIMEOUT_MS = 600000
 
 const UPLOAD_ERROR_MESSAGES = {
   MISSING_ZIP_FILE: 'Please select a .zip archive before creating the project.',
@@ -605,7 +628,13 @@ const UPLOAD_ERROR_MESSAGES = {
     'Project name must be 1–100 characters using only letters, numbers, dots (.), underscores (_), or hyphens (-).',
   INVALID_VISIBILITY: 'Visibility must be either Private or Public.',
   UNSUPPORTED_FILE_TYPE: 'Only .zip archives are allowed.',
-  FILE_TOO_LARGE: 'The selected ZIP file exceeds the 20 MB upload limit.',
+  FILE_TOO_LARGE: 'The selected ZIP file exceeds the server upload size limit.',
+  TOO_MANY_FILES:
+    'The ZIP archive contains too many eligible source files. Remove unnecessary generated folders and try again.',
+  TOO_MANY_ZIP_ENTRIES:
+    'The ZIP archive contains too many raw entries. Remove node_modules before creating the ZIP file.',
+  SOURCE_FILE_TOO_LARGE:
+    'An individual source file exceeds the per-file size limit supported by GitHub (95 MB).',
   INVALID_ZIP: 'The selected ZIP archive is empty or invalid.',
   INVALID_ZIP_SIGNATURE: 'The selected file is not a valid ZIP archive.',
   CREDENTIAL_DETECTED:
@@ -1457,6 +1486,616 @@ export const getProjectById = async (projectId, { signal } = {}) => {
     return data.project
   } catch (error) {
     throw normalizeProjectError(error)
+  }
+}
+
+const VERSION_UPLOAD_TIMEOUT_MS = 600000
+
+const PROJECT_VERSION_ERROR_MESSAGES = {
+  MISSING_ZIP_FILE: 'Please select a .zip archive before uploading a new version.',
+  UNSUPPORTED_FILE_TYPE: 'Only .zip archive files are supported.',
+  FILE_TOO_LARGE: 'The selected ZIP file exceeds the server upload size limit.',
+  TOO_MANY_FILES:
+    'The ZIP archive contains too many eligible source files. Remove unnecessary generated folders and try again.',
+  TOO_MANY_ZIP_ENTRIES:
+    'The ZIP archive contains too many raw entries. Remove node_modules before creating the ZIP file.',
+  SOURCE_FILE_TOO_LARGE:
+    'An individual source file exceeds the per-file size limit supported by GitHub (95 MB).',
+  VERSION_SCHEMA_MIGRATION_REQUIRED:
+    'Database version history requires migration before saving new versions. Run scripts/migrateProjectVersions.js first.',
+  VERSION_HISTORY_CAPACITY_REACHED:
+    'This project has reached the safe version history document size limit. Older versions remain preserved.',
+  INVALID_ZIP: 'The selected ZIP archive is empty or corrupted.',
+  INVALID_ZIP_SIGNATURE: 'The selected file is not a valid ZIP archive.',
+  CREDENTIAL_DETECTED:
+    'Security check failed: potential credentials or private keys were detected in your archive. Remove sensitive files and try again.',
+  VERSION_CONFLICT:
+    'This project was updated elsewhere. Refresh the project to load the latest version before uploading again.',
+  EXTERNAL_REPOSITORY_CHANGES:
+    'Your GitHub repository was changed outside DeployMind. Review those changes on GitHub before updating.',
+  SOURCE_UPDATE_IN_PROGRESS:
+    'Another source update is currently in progress for this project. Please wait a moment and check status again.',
+  REPOSITORY_TREE_TRUNCATED:
+    'Your repository contains too many files to safely replace in one snapshot. Review the repository on GitHub.',
+  UNSUPPORTED_REPOSITORY_ENTRIES:
+    'Your repository contains unsupported Git entries (such as submodules or symlinks) that cannot be safely replaced.',
+  PROJECT_ARCHIVED:
+    'This project is archived. Restore it before uploading a new version.',
+  INCOMPLETE_SOURCE_UPLOAD:
+    'The initial project upload is incomplete. Finish the initial upload before adding a new version.',
+  PROJECT_CLEANUP_PENDING:
+    'Deletion cleanup is currently in progress or unresolved for this project.',
+  SOURCE_UPDATE_CHECKPOINT_FAILED:
+    'Could not save the recovery checkpoint before updating GitHub. No changes were applied — please try again.',
+  VERSION_PERSISTENCE_FAILED:
+    'Your GitHub source snapshot was updated, but saving the version record failed. Complete the version save instead of re-uploading.',
+  VERSION_PERSISTENCE_PENDING:
+    'A previous version update is pending completion. Complete the pending version save before uploading again.',
+  SOURCE_UPDATE_UNCERTAIN:
+    'A previous version update ended unexpectedly. Check the update status before trying again.',
+  SOURCE_UPDATE_RECOVERY_INCOMPLETE:
+    'Recovery metadata is incomplete for this pending update. Check your GitHub repository or contact an administrator before uploading again.',
+  REPOSITORY_IDENTITY_MISMATCH:
+    'The linked GitHub repository no longer matches stored project metadata.',
+  PROTECTED_FIELD_NOT_ALLOWED:
+    'The upload request included protected fields that cannot be modified.',
+  INVALID_VERSION_NUMBER: 'The requested version number is invalid.',
+  VERSION_NOT_FOUND: 'This project version could not be found.',
+  VERSION_ALREADY_CURRENT: 'This version is already the current project version.',
+  HISTORICAL_SOURCE_UNAVAILABLE:
+    'The selected historical source commit is no longer available in this repository.',
+  DEPLOYMENT_IN_PROGRESS:
+    'Wait for the active deployment to finish before restoring a previous version.',
+}
+
+export const normalizeProjectVersionError = (error, action = 'load') => {
+  if (isCancel(error) || error?.code === 'ERR_CANCELED') {
+    return {
+      isNormalizedVersionError: true,
+      canceled: true,
+      status: 0,
+      code: 'REQUEST_CANCELED',
+      message: 'Request was canceled.',
+    }
+  }
+
+  if (error?.isNormalizedVersionError) {
+    return error
+  }
+
+  const response = error?.response
+  if (!response) {
+    if (error?.code === 'ECONNABORTED') {
+      return {
+        isNormalizedVersionError: true,
+        canceled: false,
+        status: 0,
+        code: action === 'upload' ? 'VERSION_UPLOAD_TIMEOUT' : 'REQUEST_TIMEOUT',
+        uncertainOutcome: action === 'upload',
+        message:
+          action === 'upload'
+            ? 'The upload timed out. Your repository may already have been updated — refresh the project and version history before trying again.'
+            : 'Request timed out. Please try again.',
+      }
+    }
+
+    return {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status: 0,
+      code: 'NETWORK_ERROR',
+      uncertainOutcome: action === 'upload',
+      message:
+        action === 'upload'
+          ? 'Connection was interrupted. Refresh your project to confirm whether the new version was saved before trying again.'
+          : 'Unable to reach the server. Please check your connection and try again.',
+    }
+  }
+
+  const status = response.status || 500
+  const data = response.data || {}
+  const backendCode = typeof data.code === 'string' ? data.code : null
+
+  if (status === 401) {
+    return {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status,
+      code: backendCode || 'AUTHENTICATION_REQUIRED',
+      message: 'Your session is no longer active. Please sign in again.',
+    }
+  }
+
+  if (status === 403) {
+    return {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status,
+      code: backendCode || 'ACCESS_DENIED',
+      message:
+        (backendCode && PROJECT_VERSION_ERROR_MESSAGES[backendCode]) ||
+        'You do not have permission to access this project version.',
+    }
+  }
+
+  const mappedMessage = backendCode
+    ? PROJECT_VERSION_ERROR_MESSAGES[backendCode]
+    : null
+  const safeBackendMsg = sanitizeServerMessage(data.message)
+
+  return {
+    isNormalizedVersionError: true,
+    canceled: false,
+    status,
+    code: backendCode || 'PROJECT_VERSION_ERROR',
+    commitSha: typeof data.commitSha === 'string' ? data.commitSha : null,
+    projectId: data.projectId ? String(data.projectId) : null,
+    message:
+      mappedMessage ||
+      safeBackendMsg ||
+      (action === 'upload'
+        ? 'Unable to upload the new version. Please try again.'
+        : action === 'reconcile'
+          ? 'Unable to complete saving the version record. Please try again.'
+          : 'Unable to load version history right now.'),
+  }
+}
+
+/**
+ * Fetches server-configured upload limits from GET /api/projects/upload-config.
+ */
+export const getUploadConfig = async ({ signal } = {}) => {
+  try {
+    const response = await api.get('/projects/upload-config', { signal })
+    const limits = response?.data?.limits
+    return limits && typeof limits === 'object' ? limits : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Fetches paginated immutable version history for a project via
+ * GET /api/projects/:id/versions?page=1&limit=10.
+ */
+export const getProjectVersions = async (
+  projectId,
+  { page = 1, limit = 10 } = {},
+  { signal } = {}
+) => {
+  if (!projectId || typeof projectId !== 'string' || !projectId.trim()) {
+    throw {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status: 400,
+      code: 'INVALID_PROJECT_ID',
+      message: 'A valid project ID is required.',
+    }
+  }
+
+  const safePage = Number.isInteger(page) && page >= 1 ? page : 1
+  const safeLimit = Number.isInteger(limit) && limit >= 1 ? Math.min(limit, 50) : 10
+
+  try {
+    const response = await api.get(
+      `/projects/${encodeURIComponent(projectId.trim())}/versions`,
+      {
+        params: { page: safePage, limit: safeLimit },
+        signal,
+      }
+    )
+
+    const data = response?.data
+    if (!data || data.success !== true || !Array.isArray(data.versions)) {
+      throw {
+        isNormalizedVersionError: true,
+        canceled: false,
+        status: 500,
+        code: 'INVALID_RESPONSE',
+        message: 'Received an unexpected response while loading version history.',
+      }
+    }
+
+    const pagination = data.pagination && typeof data.pagination === 'object'
+      ? data.pagination
+      : {}
+
+    return {
+      projectId: data.projectId ? String(data.projectId) : projectId.trim(),
+      latestVersionNumber: Number.isInteger(data.latestVersionNumber)
+        ? data.latestVersionNumber
+        : 0,
+      versions: data.versions,
+      pagination: {
+        page: Number.isInteger(pagination.page) ? pagination.page : safePage,
+        limit: Number.isInteger(pagination.limit) ? pagination.limit : safeLimit,
+        total:
+          typeof pagination.total === 'number' && Number.isFinite(pagination.total)
+            ? pagination.total
+            : data.versions.length,
+        totalPages: Number.isInteger(pagination.totalPages)
+          ? pagination.totalPages
+          : 0,
+      },
+    }
+  } catch (error) {
+    throw normalizeProjectVersionError(error, 'load')
+  }
+}
+
+/**
+ * Fetches a single project version record via
+ * GET /api/projects/:id/versions/:versionNumber.
+ */
+export const getProjectVersionByNumber = async (
+  projectId,
+  versionNumber,
+  { signal } = {}
+) => {
+  if (!projectId || typeof projectId !== 'string' || !projectId.trim()) {
+    throw {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status: 400,
+      code: 'INVALID_PROJECT_ID',
+      message: 'A valid project ID is required.',
+    }
+  }
+
+  const parsedVersion = Number(versionNumber)
+  if (!Number.isInteger(parsedVersion) || parsedVersion < 1) {
+    throw {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status: 400,
+      code: 'INVALID_VERSION_NUMBER',
+      message: 'A valid version number is required.',
+    }
+  }
+
+  try {
+    const response = await api.get(
+      `/projects/${encodeURIComponent(projectId.trim())}/versions/${parsedVersion}`,
+      { signal }
+    )
+
+    const data = response?.data
+    if (!data || data.success !== true || !data.version || typeof data.version !== 'object') {
+      throw {
+        isNormalizedVersionError: true,
+        canceled: false,
+        status: 500,
+        code: 'INVALID_RESPONSE',
+        message: 'Received an unexpected response while loading version details.',
+      }
+    }
+
+    return data.version
+  } catch (error) {
+    throw normalizeProjectVersionError(error, 'load')
+  }
+}
+
+/**
+ * Uploads an updated ZIP file for an existing project via
+ * POST /api/projects/:id/versions using multipart/form-data.
+ * Preserves expectedVersionNumber === 0 for legacy projects.
+ * Never sets a manual Content-Type boundary and never retries automatically.
+ */
+export const uploadProjectVersion = async (
+  projectId,
+  { file, message, expectedVersionNumber } = {},
+  options = {}
+) => {
+  if (!projectId || typeof projectId !== 'string' || !projectId.trim()) {
+    throw {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status: 400,
+      code: 'INVALID_PROJECT_ID',
+      message: 'A valid project ID is required.',
+    }
+  }
+
+  if (!file) {
+    throw {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status: 400,
+      code: 'MISSING_ZIP_FILE',
+      message: PROJECT_VERSION_ERROR_MESSAGES.MISSING_ZIP_FILE,
+    }
+  }
+
+  const formData = new FormData()
+  formData.append('file', file)
+
+  if (typeof message === 'string' && message.trim()) {
+    formData.append('message', message.trim().slice(0, 240))
+  }
+
+  // Preserve valid zero value for legacy projects
+  if (
+    expectedVersionNumber !== undefined &&
+    expectedVersionNumber !== null &&
+    Number.isInteger(Number(expectedVersionNumber)) &&
+    Number(expectedVersionNumber) >= 0
+  ) {
+    formData.append('expectedVersionNumber', String(Number(expectedVersionNumber)))
+  }
+
+  try {
+    const response = await api.post(
+      `/projects/${encodeURIComponent(projectId.trim())}/versions`,
+      formData,
+      {
+        signal: options.signal,
+        timeout: options.timeout ?? VERSION_UPLOAD_TIMEOUT_MS,
+        onUploadProgress: options.onUploadProgress,
+      }
+    )
+
+    const data = response?.data
+    if (!data || data.success !== true) {
+      throw {
+        isNormalizedVersionError: true,
+        canceled: false,
+        status: 500,
+        code: 'INVALID_RESPONSE',
+        message: 'Received an unexpected response while uploading the new version.',
+      }
+    }
+
+    if (response.status === 200 && data.code === 'NO_SOURCE_CHANGES') {
+      return {
+        noChanges: true,
+        code: 'NO_SOURCE_CHANGES',
+        message:
+          data.message || 'No changes detected. Your project is already up to date.',
+        projectId: data.projectId ? String(data.projectId) : projectId.trim(),
+        versionNumber: Number.isInteger(data.versionNumber) ? data.versionNumber : 0,
+        commitSha: typeof data.commitSha === 'string' ? data.commitSha : null,
+        treeSha: typeof data.treeSha === 'string' ? data.treeSha : null,
+        durationMs:
+          typeof data.durationMs === 'number' && Number.isFinite(data.durationMs)
+            ? data.durationMs
+            : null,
+      }
+    }
+
+    return {
+      noChanges: false,
+      message: data.message || 'Project updated successfully.',
+      projectId: data.projectId ? String(data.projectId) : projectId.trim(),
+      versionId: data.versionId ? String(data.versionId) : null,
+      versionNumber: Number.isInteger(data.versionNumber) ? data.versionNumber : null,
+      commitSha: typeof data.commitSha === 'string' ? data.commitSha : null,
+      previousCommitSha:
+        typeof data.previousCommitSha === 'string' ? data.previousCommitSha : null,
+      treeSha: typeof data.treeSha === 'string' ? data.treeSha : null,
+      uploadedFilesCount:
+        typeof data.uploadedFilesCount === 'number' ? data.uploadedFilesCount : null,
+      removedFilesCount:
+        typeof data.removedFilesCount === 'number' ? data.removedFilesCount : null,
+      version: data.version || null,
+      autoDeploy:
+        data.autoDeploy && typeof data.autoDeploy === 'object'
+          ? {
+              enabled: Boolean(data.autoDeploy.enabled),
+              triggered: Boolean(data.autoDeploy.triggered),
+              results: Array.isArray(data.autoDeploy.results)
+                ? data.autoDeploy.results
+                : [],
+            }
+          : null,
+      durationMs:
+        typeof data.durationMs === 'number' && Number.isFinite(data.durationMs)
+          ? data.durationMs
+          : null,
+    }
+  } catch (error) {
+    throw normalizeProjectVersionError(error, 'upload')
+  }
+}
+
+/**
+ * Reconciles interrupted version persistence via
+ * POST /api/projects/:id/versions/reconcile.
+ */
+export const reconcileProjectVersion = async (projectId, { signal } = {}) => {
+  if (!projectId || typeof projectId !== 'string' || !projectId.trim()) {
+    throw {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status: 400,
+      code: 'INVALID_PROJECT_ID',
+      message: 'A valid project ID is required.',
+    }
+  }
+
+  try {
+    const response = await api.post(
+      `/projects/${encodeURIComponent(projectId.trim())}/versions/reconcile`,
+      undefined,
+      { signal }
+    )
+
+    const data = response?.data
+    if (!data || data.success !== true) {
+      throw {
+        isNormalizedVersionError: true,
+        canceled: false,
+        status: 500,
+        code: 'INVALID_RESPONSE',
+        message: 'Received an unexpected response while completing version save.',
+      }
+    }
+
+    return {
+      reconciled: Boolean(data.reconciled),
+      alreadyPersisted: Boolean(data.alreadyPersisted),
+      released: Boolean(data.released),
+      message: data.message || null,
+      projectId: data.projectId ? String(data.projectId) : projectId.trim(),
+      versionNumber: Number.isInteger(data.versionNumber)
+        ? data.versionNumber
+        : Number.isInteger(data.latestVersionNumber)
+          ? data.latestVersionNumber
+          : null,
+      version: data.version || null,
+    }
+  } catch (error) {
+    throw normalizeProjectVersionError(error, 'reconcile')
+  }
+}
+
+/**
+ * Updates DeployMind-managed automatic deployment settings via
+ * PATCH /api/projects/:id/deployment-settings.
+ */
+export const updateDeploymentSettings = async (
+  projectId,
+  { autoDeploy, providers = [] } = {},
+  { signal } = {}
+) => {
+  if (!projectId || typeof projectId !== 'string' || !projectId.trim()) {
+    throw {
+      isNormalizedProjectError: true,
+      canceled: false,
+      status: 400,
+      code: 'INVALID_PROJECT_ID',
+      message: 'A valid project ID is required.',
+    }
+  }
+
+  try {
+    const response = await api.patch(
+      `/projects/${encodeURIComponent(projectId.trim())}/deployment-settings`,
+      {
+        autoDeploy: Boolean(autoDeploy),
+        providers: Array.isArray(providers) ? providers : [],
+      },
+      { signal }
+    )
+
+    const data = response?.data
+    if (!data || data.success !== true) {
+      throw {
+        isNormalizedProjectError: true,
+        canceled: false,
+        status: 500,
+        code: 'INVALID_RESPONSE',
+        message: 'Received an unexpected response while saving deployment settings.',
+      }
+    }
+
+    return {
+      message: data.message || 'Deployment settings updated.',
+      deploymentSettings: data.deploymentSettings || {
+        autoDeploy: { enabled: Boolean(autoDeploy), providers, updatedAt: null },
+      },
+    }
+  } catch (error) {
+    throw normalizeProjectError(error)
+  }
+}
+
+/**
+ * Restores a previous source version as a NEW immutable ProjectVersion via
+ * POST /api/projects/:id/versions/:versionNumber/restore.
+ * Never force-pushes, never retries automatically on uncertain outcomes,
+ * and never triggers hosting provider deployments.
+ */
+export const restoreProjectVersion = async (
+  projectId,
+  versionNumber,
+  { expectedVersionNumber } = {},
+  { signal } = {}
+) => {
+  if (!projectId || typeof projectId !== 'string' || !projectId.trim()) {
+    throw {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status: 400,
+      code: 'INVALID_PROJECT_ID',
+      message: 'A valid project ID is required.',
+    }
+  }
+
+  const parsedTarget = Number(versionNumber)
+  if (!Number.isInteger(parsedTarget) || parsedTarget < 1) {
+    throw {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status: 400,
+      code: 'INVALID_VERSION_NUMBER',
+      message: 'A valid target version number is required.',
+    }
+  }
+
+  const parsedExpected = Number(expectedVersionNumber)
+  if (!Number.isInteger(parsedExpected) || parsedExpected < 0) {
+    throw {
+      isNormalizedVersionError: true,
+      canceled: false,
+      status: 400,
+      code: 'INVALID_VERSION_NUMBER',
+      message: 'Current version number is required to restore safely.',
+    }
+  }
+
+  try {
+    const response = await api.post(
+      `/projects/${encodeURIComponent(projectId.trim())}/versions/${parsedTarget}/restore`,
+      { expectedVersionNumber: parsedExpected },
+      {
+        signal,
+        timeout: VERSION_UPLOAD_TIMEOUT_MS,
+      }
+    )
+
+    const data = response?.data
+    if (!data || data.success !== true) {
+      throw {
+        isNormalizedVersionError: true,
+        canceled: false,
+        status: 500,
+        code: 'INVALID_RESPONSE',
+        message: 'Received an unexpected response while restoring the project version.',
+      }
+    }
+
+    if (response.status === 200 && data.code === 'NO_SOURCE_CHANGES') {
+      return {
+        noChanges: true,
+        code: 'NO_SOURCE_CHANGES',
+        message:
+          data.message ||
+          `Your project files already match version ${parsedTarget}.`,
+        projectId: data.projectId ? String(data.projectId) : projectId.trim(),
+        versionNumber: Number.isInteger(data.versionNumber)
+          ? data.versionNumber
+          : parsedExpected,
+        commitSha: typeof data.commitSha === 'string' ? data.commitSha : null,
+      }
+    }
+
+    return {
+      noChanges: false,
+      message: data.message || 'Project version restored successfully.',
+      projectId: data.projectId ? String(data.projectId) : projectId.trim(),
+      restoredFromVersionNumber: Number.isInteger(data.restoredFromVersionNumber)
+        ? data.restoredFromVersionNumber
+        : parsedTarget,
+      versionNumber: Number.isInteger(data.versionNumber) ? data.versionNumber : null,
+      versionId: data.versionId ? String(data.versionId) : null,
+      commitSha: typeof data.commitSha === 'string' ? data.commitSha : null,
+      previousCommitSha:
+        typeof data.previousCommitSha === 'string' ? data.previousCommitSha : null,
+      version: data.version || null,
+    }
+  } catch (error) {
+    throw normalizeProjectVersionError(error, 'restore')
   }
 }
 

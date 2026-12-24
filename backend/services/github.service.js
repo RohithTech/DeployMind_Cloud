@@ -299,6 +299,15 @@ export const getRepository = async (repoName) => {
     };
 };
 
+// Get Current Branch HEAD Commit SHA (read-only verification helper)
+export const getBranchHeadSha = async (repoName, branch = "main") => {
+    const { org } = getGitHubConfig();
+    const ref = await getBranchRefWithRetry(org, repoName, branch || "main");
+    return ref && ref.object && typeof ref.object.sha === "string"
+        ? ref.object.sha
+        : null;
+};
+
 // Create Repository (Idempotent for /api/github/create-repo; supports visibility)
 export const createRepository = async (name, options = {}) => {
     const { org } = getGitHubConfig();
@@ -669,9 +678,453 @@ export const uploadFilesToRepository = async (
 
     return {
         commitSha: newCommit.sha,
+        treeSha: newTree.sha,
         branch,
         uploadedFilesCount: files.length,
         uploadedFiles: files.map((file) => file.relativePath)
+    };
+};
+
+const computeGitBlobSha = (contentBuffer) => {
+    const buf = Buffer.isBuffer(contentBuffer)
+        ? contentBuffer
+        : Buffer.from(contentBuffer || "");
+    const header = Buffer.from(`blob ${buf.length}\0`, "utf8");
+    return crypto.createHash("sha1").update(header).update(buf).digest("hex");
+};
+
+const normalizeTreeSignature = (entries = []) =>
+    entries
+        .filter((e) => e && e.type === "blob" && e.path && e.sha)
+        .map((e) => `${e.mode || "100644"}:${e.sha}:${e.path}`)
+        .sort()
+        .join("\n");
+
+/**
+ * Complete snapshot replacement via GitHub Git Data API.
+ * - Verifies repository identity & current HEAD matches expectedCommitSha (refuses external changes with 409).
+ * - Reuses unchanged Git blob SHAs (computed locally as SHA-1 git blob).
+ * - Omits base_tree so files deleted from the new ZIP are cleanly removed from the snapshot.
+ * - Returns { noChanges: true } when resulting tree matches current HEAD (zero commits created).
+ * - Never force-pushes, never rewrites history, never empties the repo.
+ */
+export const replaceRepositorySnapshot = async ({
+    owner,
+    repoName,
+    expectedRepositoryId,
+    expectedCommitSha,
+    defaultBranch = "main",
+    files,
+    commitMessage = "Updated project upload via DeployMind",
+    onCommitPrepared = null
+}) => {
+    const { org } = getGitHubConfig();
+    if (typeof owner === "string" && owner.trim() && owner.trim().toLowerCase() !== org.toLowerCase()) {
+        throw new GitHubServiceError(
+            "Repository owner does not match the managed GitHub organization.",
+            403,
+            "REPOSITORY_OUTSIDE_MANAGED_ORG"
+        );
+    }
+
+    if (!Array.isArray(files) || files.length === 0) {
+        throw new GitHubServiceError(
+            "Cannot replace repository snapshot with an empty file list.",
+            400,
+            "EMPTY_SOURCE_SNAPSHOT"
+        );
+    }
+
+    const encodedOrg = encodeURIComponent(org);
+    const encodedRepo = encodeURIComponent(repoName);
+    const branch = defaultBranch || "main";
+
+    // 1. Verify repository identity & ownership
+    const repoInfo = await githubRequest(`/repos/${encodedOrg}/${encodedRepo}`);
+    if (expectedRepositoryId && repoInfo.id !== expectedRepositoryId) {
+        throw new GitHubServiceError(
+            "GitHub repository identity does not match stored project metadata.",
+            409,
+            "REPOSITORY_IDENTITY_MISMATCH"
+        );
+    }
+
+    // 2. Fetch current branch HEAD and compare strictly against expectedCommitSha
+    const branchRef = await getBranchRefWithRetry(org, repoName, branch);
+    if (!branchRef || !branchRef.object?.sha) {
+        throw new GitHubServiceError(
+            `Unable to resolve default branch "${branch}" HEAD commit.`,
+            409,
+            "BRANCH_HEAD_UNAVAILABLE"
+        );
+    }
+    const currentHeadSha = branchRef.object.sha;
+
+    if (expectedCommitSha && currentHeadSha !== expectedCommitSha) {
+        throw new GitHubServiceError(
+            "Your project has changed outside DeployMind. Review the latest changes before updating.",
+            409,
+            "EXTERNAL_REPOSITORY_CHANGES",
+            {
+                expectedCommitSha,
+                currentHeadSha
+            }
+        );
+    }
+
+    // 3. Fetch current commit tree (recursive) to compare & reuse unchanged blobs
+    const currentCommit = await githubRequest(
+        `/repos/${encodedOrg}/${encodedRepo}/git/commits/${currentHeadSha}`
+    );
+    const currentTreeSha = currentCommit.tree.sha;
+    const currentTreePayload = await githubRequest(
+        `/repos/${encodedOrg}/${encodedRepo}/git/trees/${currentTreeSha}?recursive=1`
+    );
+    if (currentTreePayload.truncated === true) {
+        throw new GitHubServiceError(
+            "Repository tree is too large for safe snapshot comparison. Refusing update to avoid unintended file deletions.",
+            409,
+            "REPOSITORY_TREE_TRUNCATED"
+        );
+    }
+    const rawTreeEntries = Array.isArray(currentTreePayload.tree)
+        ? currentTreePayload.tree
+        : [];
+    const hasSubmodule = rawTreeEntries.some((item) => item && item.type === "commit");
+    if (hasSubmodule) {
+        throw new GitHubServiceError(
+            "Repository contains Git submodules or unsupported entries. Refusing automatic snapshot replacement to avoid data loss.",
+            409,
+            "UNSUPPORTED_REPOSITORY_ENTRIES"
+        );
+    }
+    const existingBlobs = rawTreeEntries.filter((item) => item && item.type === "blob");
+    const existingBlobBySha = new Set(existingBlobs.map((item) => item.sha));
+
+    // 4. Compute local Git blob SHAs for incoming files and identify only changed/new blobs
+    const desiredEntries = files.map((file) => {
+        const content = Buffer.isBuffer(file.content)
+            ? file.content
+            : Buffer.from(file.content || "");
+        const blobSha = computeGitBlobSha(content);
+        return {
+            path: file.relativePath,
+            mode: "100644",
+            type: "blob",
+            sha: blobSha,
+            content,
+            needsUpload: !existingBlobBySha.has(blobSha)
+        };
+    });
+
+    // 5. Compare complete normalized tree signature (handles different ZIP compression/order/timestamps)
+    const currentSig = normalizeTreeSignature(existingBlobs);
+    const desiredSig = normalizeTreeSignature(desiredEntries);
+    if (currentSig === desiredSig) {
+        return {
+            noChanges: true,
+            commitSha: currentHeadSha,
+            previousCommitSha: currentHeadSha,
+            treeSha: currentTreeSha,
+            branch,
+            uploadedFilesCount: desiredEntries.length,
+            removedFilesCount: 0,
+            repositoryId: repoInfo.id
+        };
+    }
+
+    const desiredPathSet = new Set(desiredEntries.map((e) => e.path));
+    const removedFilesCount = existingBlobs.filter((e) => !desiredPathSet.has(e.path)).length;
+
+    // 6. Upload ONLY new/changed blobs in batches; reuse existing blob SHAs
+    const filesToUpload = desiredEntries.filter((e) => e.needsUpload);
+    const uploadedByPath = new Map();
+    if (filesToUpload.length > 0) {
+        const uploadedItems = await createBlobsInBatches(
+            org,
+            repoName,
+            filesToUpload.map((e) => ({ relativePath: e.path, content: e.content }))
+        );
+        for (const item of uploadedItems) {
+            uploadedByPath.set(item.path, item.sha);
+        }
+    }
+
+    const fullTreeItems = desiredEntries.map((e) => ({
+        path: e.path,
+        mode: e.mode,
+        type: "blob",
+        sha: uploadedByPath.get(e.path) || e.sha
+    }));
+
+    // 7. Create complete replacement tree WITHOUT base_tree so deleted files are omitted cleanly
+    const newTree = await githubRequest(
+        `/repos/${encodedOrg}/${encodedRepo}/git/trees`,
+        "POST",
+        {
+            tree: fullTreeItems
+        }
+    );
+
+    // Secondary tree-SHA identity guard
+    if (newTree.sha === currentTreeSha) {
+        return {
+            noChanges: true,
+            commitSha: currentHeadSha,
+            previousCommitSha: currentHeadSha,
+            treeSha: currentTreeSha,
+            branch,
+            uploadedFilesCount: fullTreeItems.length,
+            removedFilesCount: 0,
+            repositoryId: repoInfo.id
+        };
+    }
+
+    // 8. Re-check branch HEAD right before committing to minimize race window
+    const freshRef = await getBranchRefWithRetry(org, repoName, branch);
+    if (freshRef?.object?.sha && freshRef.object.sha !== currentHeadSha) {
+        throw new GitHubServiceError(
+            "Your project has changed outside DeployMind. Review the latest changes before updating.",
+            409,
+            "EXTERNAL_REPOSITORY_CHANGES",
+            {
+                expectedCommitSha: currentHeadSha,
+                currentHeadSha: freshRef.object.sha
+            }
+        );
+    }
+
+    // 9. Create single commit with current HEAD as parent (preserves history)
+    const newCommit = await githubRequest(
+        `/repos/${encodedOrg}/${encodedRepo}/git/commits`,
+        "POST",
+        {
+            message: commitMessage,
+            tree: newTree.sha,
+            parents: [currentHeadSha]
+        }
+    );
+
+    // 9b. Persist durable recovery metadata BEFORE advancing branch HEAD.
+    // If persistence fails here, abort cleanly without modifying the branch.
+    if (typeof onCommitPrepared === "function") {
+        await onCommitPrepared({
+            commitSha: newCommit.sha,
+            treeSha: newTree.sha,
+            previousCommitSha: currentHeadSha,
+            branch
+        });
+    }
+
+    // 10. Non-forced ref update (GitHub rejects non-fast-forward automatically)
+    try {
+        await githubRequest(
+            `/repos/${encodedOrg}/${encodedRepo}/git/refs/heads/${encodeURIComponent(branch)}`,
+            "PATCH",
+            {
+                sha: newCommit.sha,
+                force: false
+            }
+        );
+    } catch (error) {
+        if (error && (error.status === 422 || error.status === 409)) {
+            throw new GitHubServiceError(
+                "Your project has changed outside DeployMind. Review the latest changes before updating.",
+                409,
+                "EXTERNAL_REPOSITORY_CHANGES",
+                {
+                    expectedCommitSha: currentHeadSha,
+                    pendingCommitSha: newCommit.sha
+                }
+            );
+        }
+        throw error;
+    }
+
+    return {
+        noChanges: false,
+        commitSha: newCommit.sha,
+        previousCommitSha: currentHeadSha,
+        treeSha: newTree.sha,
+        branch,
+        uploadedFilesCount: fullTreeItems.length,
+        removedFilesCount,
+        uploadedFilesCountChanged: filesToUpload.length,
+        repositoryId: repoInfo.id
+    };
+};
+
+/**
+ * Restores a previous historical source snapshot by creating ONE new commit
+ * referencing the historical tree SHA with the current trusted branch HEAD as parent.
+ * Never force-pushes, resets, deletes history, or overwrites external GitHub changes.
+ */
+export const restoreRepositorySnapshot = async ({
+    owner,
+    repoName,
+    expectedRepositoryId,
+    expectedCommitSha,
+    historicalCommitSha,
+    historicalTreeSha = null,
+    defaultBranch = "main",
+    commitMessage = "Restored previous project version via DeployMind",
+    onCommitPrepared = null
+}) => {
+    const { org } = getGitHubConfig();
+    if (typeof owner === "string" && owner.trim() && owner.trim().toLowerCase() !== org.toLowerCase()) {
+        throw new GitHubServiceError(
+            "Repository owner does not match the managed GitHub organization.",
+            403,
+            "REPOSITORY_OUTSIDE_MANAGED_ORG"
+        );
+    }
+
+    if (!historicalCommitSha || typeof historicalCommitSha !== "string") {
+        throw new GitHubServiceError(
+            "Historical commit SHA is required for restoration.",
+            400,
+            "HISTORICAL_SOURCE_UNAVAILABLE"
+        );
+    }
+
+    const encodedOrg = encodeURIComponent(org);
+    const encodedRepo = encodeURIComponent(repoName);
+    const branch = defaultBranch || "main";
+
+    // 1. Verify repository identity & ownership
+    const repoInfo = await githubRequest(`/repos/${encodedOrg}/${encodedRepo}`);
+    if (expectedRepositoryId && repoInfo.id !== expectedRepositoryId) {
+        throw new GitHubServiceError(
+            "GitHub repository identity does not match stored project metadata.",
+            409,
+            "REPOSITORY_IDENTITY_MISMATCH"
+        );
+    }
+
+    // 2. Retrieve current branch HEAD and protect against external edits
+    const branchRef = await getBranchRefWithRetry(org, repoName, branch);
+    if (!branchRef || !branchRef.object?.sha) {
+        throw new GitHubServiceError(
+            `Unable to resolve default branch "${branch}" HEAD commit.`,
+            409,
+            "BRANCH_HEAD_UNAVAILABLE"
+        );
+    }
+    const currentHeadSha = branchRef.object.sha;
+
+    if (expectedCommitSha && currentHeadSha !== expectedCommitSha) {
+        throw new GitHubServiceError(
+            "Your project has changed outside DeployMind. Review the latest changes before restoring.",
+            409,
+            "EXTERNAL_REPOSITORY_CHANGES",
+            {
+                expectedCommitSha,
+                currentHeadSha
+            }
+        );
+    }
+
+    // 3. Resolve current HEAD commit tree SHA and verify historical commit/tree exist
+    let currentCommit;
+    let targetCommit;
+    try {
+        [currentCommit, targetCommit] = await Promise.all([
+            githubRequest(`/repos/${encodedOrg}/${encodedRepo}/git/commits/${encodeURIComponent(currentHeadSha)}`),
+            githubRequest(`/repos/${encodedOrg}/${encodedRepo}/git/commits/${encodeURIComponent(historicalCommitSha)}`)
+        ]);
+    } catch (error) {
+        if (error && (error.status === 404 || error.status === 422)) {
+            throw new GitHubServiceError(
+                "The selected historical source commit is no longer available in this repository.",
+                404,
+                "HISTORICAL_SOURCE_UNAVAILABLE"
+            );
+        }
+        throw error;
+    }
+
+    const currentTreeSha = currentCommit?.tree?.sha || null;
+    const resolvedHistoricalTreeSha = historicalTreeSha || targetCommit?.tree?.sha || null;
+    if (!resolvedHistoricalTreeSha) {
+        throw new GitHubServiceError(
+            "Unable to resolve the historical source tree for restoration.",
+            404,
+            "HISTORICAL_SOURCE_UNAVAILABLE"
+        );
+    }
+
+    // 4. If historical tree already matches current HEAD tree -> NO_SOURCE_CHANGES
+    if (currentTreeSha && currentTreeSha === resolvedHistoricalTreeSha) {
+        return {
+            noChanges: true,
+            commitSha: currentHeadSha,
+            previousCommitSha: currentHeadSha,
+            treeSha: resolvedHistoricalTreeSha,
+            branch,
+            repositoryId: repoInfo.id
+        };
+    }
+
+    // 5. Create ONE new commit referencing historical tree SHA with current HEAD as parent
+    const newCommit = await githubRequest(
+        `/repos/${encodedOrg}/${encodedRepo}/git/commits`,
+        "POST",
+        {
+            message: commitMessage,
+            tree: resolvedHistoricalTreeSha,
+            parents: [currentHeadSha]
+        }
+    );
+
+    if (!newCommit || !newCommit.sha) {
+        throw new GitHubServiceError(
+            "GitHub did not return a commit SHA for the restored snapshot.",
+            502,
+            "GITHUB_COMMIT_FAILED"
+        );
+    }
+
+    // 6. Durably persist checkpoint BEFORE advancing branch HEAD
+    if (typeof onCommitPrepared === "function") {
+        await onCommitPrepared({
+            commitSha: newCommit.sha,
+            treeSha: resolvedHistoricalTreeSha,
+            previousCommitSha: currentHeadSha
+        });
+    }
+
+    // 7. Non-forced branch reference update
+    try {
+        await githubRequest(
+            `/repos/${encodedOrg}/${encodedRepo}/git/refs/heads/${encodeURIComponent(branch)}`,
+            "PATCH",
+            {
+                sha: newCommit.sha,
+                force: false
+            }
+        );
+    } catch (error) {
+        if (error && (error.status === 422 || error.status === 409)) {
+            throw new GitHubServiceError(
+                "Your project has changed outside DeployMind. Review the latest changes before restoring.",
+                409,
+                "EXTERNAL_REPOSITORY_CHANGES",
+                {
+                    expectedCommitSha: currentHeadSha,
+                    pendingCommitSha: newCommit.sha
+                }
+            );
+        }
+        throw error;
+    }
+
+    return {
+        noChanges: false,
+        commitSha: newCommit.sha,
+        previousCommitSha: currentHeadSha,
+        treeSha: resolvedHistoricalTreeSha,
+        branch,
+        repositoryId: repoInfo.id
     };
 };
 

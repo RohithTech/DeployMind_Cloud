@@ -779,6 +779,13 @@ export const createOrUpdateCloudflareRecord = (record) => {
         cloudflareProjectId: record.cloudflareProjectId || record.cloudflareProjectName,
         cloudflareProjectName: record.cloudflareProjectName,
         deployId: record.deployId,
+        projectId: record.projectId || null,
+        userId: record.userId || null,
+        targetId: record.targetId || record.cloudflareProjectName,
+        versionId: record.versionId || null,
+        versionNumber: Number.isInteger(record.versionNumber) ? record.versionNumber : null,
+        requestedCommitSha: record.requestedCommitSha || null,
+        actualCommitSha: record.actualCommitSha || null,
         projectName: record.projectName || record.cloudflareProjectName,
         framework: record.framework || null,
         provider: "cloudflare",
@@ -789,7 +796,10 @@ export const createOrUpdateCloudflareRecord = (record) => {
         status: record.status || "queued",
         rawStatus: record.rawStatus || "queued:idle",
         liveUrl: record.liveUrl || null,
+        productionUrl: record.productionUrl || record.liveUrl || null,
         deploymentUrl: record.deploymentUrl || null,
+        startedAt: record.startedAt || now,
+        completedAt: record.completedAt || null,
         error: record.error || null,
         logsAvailable: record.logsAvailable !== undefined ? record.logsAvailable : null,
         logsNote: record.logsNote || null,
@@ -808,6 +818,20 @@ export const createOrUpdateCloudflareRecord = (record) => {
 export const getCloudflareRecord = (projectName, deployId) => (
     deployments.get(makeRecordKey(projectName, deployId)) || null
 );
+
+export const hasActiveCloudflareDeploymentForTarget = (projectName) => {
+    if (typeof projectName !== "string" || !projectName) {
+        return false;
+    }
+    const normalized = projectName.trim().toLowerCase();
+    for (const record of deployments.values()) {
+        if (String(record.cloudflareProjectName || "").toLowerCase() !== normalized) continue;
+        if (!CLOUDFLARE_TERMINAL_STATUSES.has(String(record.status || "").toLowerCase())) {
+            return true;
+        }
+    }
+    return false;
+};
 
 export const appendCloudflareLogEntry = (projectName, deployId, entry) => {
     const record = getCloudflareRecord(projectName, deployId);

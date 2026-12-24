@@ -9,9 +9,12 @@ import {
     isRecognizedSourceFile,
     scanBufferForCredentials
 } from "../utils/fileValidator.js";
+import { UPLOAD_LIMITS } from "../utils/uploadConfig.js";
 
-export const MAX_EXTRACTED_FILES = 1000;
-export const MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MB
+export const MAX_EXTRACTED_FILES = UPLOAD_LIMITS.maxSourceFiles;
+export const MAX_UNCOMPRESSED_BYTES = UPLOAD_LIMITS.maxExtractedBytes;
+export const MAX_ZIP_ENTRIES = UPLOAD_LIMITS.maxZipEntries;
+export const MAX_SOURCE_FILE_BYTES = UPLOAD_LIMITS.maxSourceFileBytes;
 
 const isSymlinkEntry = (entry) => {
     const unixMode = (entry.externalFileAttributes >>> 16) & 0o170000;
@@ -115,7 +118,7 @@ const extractEntryStream = (zipfile, entry, targetPath, state) => {
                 if (state.totalBytes > MAX_UNCOMPRESSED_BYTES) {
                     fail(
                         new ValidationError(
-                            "ZIP archive exceeds maximum uncompressed size limit (50 MB).",
+                            `ZIP archive exceeds maximum uncompressed size limit (${UPLOAD_LIMITS.maxExtractedSizeLabel}).`,
                             400,
                             "ZIP_BOMB_DETECTED"
                         )
@@ -196,6 +199,15 @@ const collectProjectFiles = async (rootDir, currentDir = rootDir, collected = []
         if (entry.isDirectory()) {
             await collectProjectFiles(rootDir, fullPath, collected);
         } else if (entry.isFile()) {
+            const fileStats = await fs.promises.stat(fullPath);
+            if (fileStats.size > MAX_SOURCE_FILE_BYTES) {
+                throw new ValidationError(
+                    `File "${relativePosix}" exceeds the ${UPLOAD_LIMITS.maxSourceFileSizeLabel} per-file limit supported by GitHub.`,
+                    400,
+                    "SOURCE_FILE_TOO_LARGE",
+                    { file: relativePosix, sizeBytes: fileStats.size, maxBytes: MAX_SOURCE_FILE_BYTES }
+                );
+            }
             const content = await fs.promises.readFile(fullPath);
             scanBufferForCredentials(content, relativePosix);
 
@@ -217,6 +229,8 @@ export const extractAndValidateZip = async (zipPath, extractDir) => {
 
     const zipfile = await openZipAsync(zipPath);
     const state = {
+        rawEntryCount: 0,
+        ignoredEntryCount: 0,
         fileCount: 0,
         totalBytes: 0
     };
@@ -258,11 +272,19 @@ export const extractAndValidateZip = async (zipPath, extractDir) => {
                         entry.fileName
                     );
 
-                    // Skip macOS resource fork metadata folder during extraction
-                    if (
-                        relativePosix &&
-                        relativePosix.split("/")[0].toLowerCase() === "__macosx"
-                    ) {
+                    // Enforce safe raw archive-entry limit even for ignored directories
+                    state.rawEntryCount += 1;
+                    if (state.rawEntryCount > MAX_ZIP_ENTRIES) {
+                        throw new ValidationError(
+                            `ZIP archive exceeds maximum raw entry limit (${MAX_ZIP_ENTRIES}). Remove unnecessary folders like node_modules before zipping.`,
+                            400,
+                            "TOO_MANY_ZIP_ENTRIES"
+                        );
+                    }
+
+                    // Exclude generated/ignored directories & secret files BEFORE extraction and BEFORE counting
+                    if (relativePosix && shouldExcludeRelativePath(relativePosix)) {
+                        state.ignoredEntryCount += 1;
                         zipfile.readEntry();
                         return;
                     }
@@ -276,15 +298,24 @@ export const extractAndValidateZip = async (zipPath, extractDir) => {
                     state.fileCount += 1;
                     if (state.fileCount > MAX_EXTRACTED_FILES) {
                         throw new ValidationError(
-                            `ZIP archive exceeds maximum file count limit (${MAX_EXTRACTED_FILES}).`,
+                            `ZIP archive exceeds maximum eligible source file count limit (${MAX_EXTRACTED_FILES}).`,
                             400,
                             "TOO_MANY_FILES"
                         );
                     }
 
+                    if (entry.uncompressedSize > MAX_SOURCE_FILE_BYTES) {
+                        throw new ValidationError(
+                            `File "${relativePosix}" exceeds the ${UPLOAD_LIMITS.maxSourceFileSizeLabel} per-file limit supported by GitHub.`,
+                            400,
+                            "SOURCE_FILE_TOO_LARGE",
+                            { file: relativePosix, sizeBytes: entry.uncompressedSize, maxBytes: MAX_SOURCE_FILE_BYTES }
+                        );
+                    }
+
                     if (entry.uncompressedSize > MAX_UNCOMPRESSED_BYTES) {
                         throw new ValidationError(
-                            "ZIP archive exceeds maximum uncompressed size limit (50 MB).",
+                            `ZIP archive exceeds maximum uncompressed size limit (${UPLOAD_LIMITS.maxExtractedSizeLabel}).`,
                             400,
                             "ZIP_BOMB_DETECTED"
                         );
@@ -339,6 +370,8 @@ export const extractAndValidateZip = async (zipPath, extractDir) => {
         projectRoot,
         files,
         stats: {
+            rawEntryCount: state.rawEntryCount,
+            ignoredEntryCount: state.ignoredEntryCount,
             extractedFileCount: state.fileCount,
             uploadableFileCount: files.length,
             totalUncompressedBytes: state.totalBytes

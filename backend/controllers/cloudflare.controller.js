@@ -49,6 +49,7 @@ import {
     startCloudflareDeploymentMonitor
 } from "../services/cloudflare.service.js";
 import * as defaultProjectService from "../services/project.service.js";
+import { createProjectVersion } from "../services/projectVersion.service.js";
 
 const SUPPORTED_CLOUDFLARE_FRAMEWORKS = getSupportedFrameworkIds("cloudflare");
 const SUPPORTED_CLOUDFLARE_FRAMEWORKS_MESSAGE = getUnsupportedFrameworksMessage("cloudflare");
@@ -523,6 +524,14 @@ const verifyProjectReadyForCloudflare = async (project) => {
         );
     }
 
+    if (project.sourceUpdate && ["processing", "db_pending"].includes(project.sourceUpdate.status)) {
+        throw new ValidationError(
+            "A source update is currently in progress or pending reconciliation for this project.",
+            409,
+            "SOURCE_UPDATE_IN_PROGRESS"
+        );
+    }
+
     if (project.status === "archived") {
         throw new ValidationError(
             "Archived projects cannot be deployed. Restore the project before deploying.",
@@ -979,6 +988,20 @@ export const retryCloudflareDeployment = async (req, res) => {
                 )
             );
         }
+        if (
+            req.project?.sourceUpdate &&
+            (["processing", "db_pending"].includes(req.project.sourceUpdate.status) ||
+                Boolean(req.project.sourceUpdate.pendingCommitSha))
+        ) {
+            return sendErrorResponse(
+                res,
+                new ValidationError(
+                    "A source update is currently in progress or pending recovery for this project.",
+                    409,
+                    "SOURCE_UPDATE_IN_PROGRESS"
+                )
+            );
+        }
 
         const { projectName } = req.params;
         if (!isValidCloudflareProjectName(projectName)) {
@@ -1178,6 +1201,17 @@ export const redeployCloudflareProject = async (req, res) => {
                 "PROJECT_ARCHIVED"
             );
         }
+        if (
+            req.project?.sourceUpdate &&
+            (["processing", "db_pending"].includes(req.project.sourceUpdate.status) ||
+                Boolean(req.project.sourceUpdate.pendingCommitSha))
+        ) {
+            throw new ValidationError(
+                "A source update is currently in progress or pending recovery for this project.",
+                409,
+                "SOURCE_UPDATE_IN_PROGRESS"
+            );
+        }
 
         const { projectName } = req.params;
         if (!isValidCloudflareProjectName(projectName)) {
@@ -1254,6 +1288,29 @@ export const redeployCloudflareProject = async (req, res) => {
                 defaultBranch: branch,
                 status: "active"
             });
+            if (trackedProject.github?.repositoryId) {
+                try {
+                    await createProjectVersion({
+                        projectId: trackedProject.id,
+                        userId: req.user.id,
+                        role: req.user.role,
+                        repositoryId: trackedProject.github.repositoryId,
+                        commitSha: uploadResult.commitSha,
+                        previousCommitSha: trackedProject.github.lastCommitSha || null,
+                        treeSha: uploadResult.treeSha || null,
+                        branch,
+                        source: "updated_upload",
+                        versionMessage: "Updated source uploaded via Cloudflare redeploy",
+                        uploadedZipFilename: req.file?.originalname || null,
+                        uploadedFilesCount: uploadResult.uploadedFilesCount
+                    });
+                } catch (versionErr) {
+                    console.warn(
+                        "[Cloudflare Redeploy] Version persistence warning:",
+                        versionErr?.code || versionErr?.name || "VersionError"
+                    );
+                }
+            }
             await defaultProjectService.persistCloudflareProvider({
                 projectId: trackedProject.id,
                 userId: req.user.id,

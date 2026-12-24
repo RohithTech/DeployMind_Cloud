@@ -32,6 +32,7 @@ import {
     startDeploymentMonitor,
     RenderServiceError
 } from "../services/render.service.js";
+import { createProjectVersion } from "../services/projectVersion.service.js";
 import {
     createOrUpdateRenderRecord,
     getRenderRecord,
@@ -380,6 +381,14 @@ const verifyProjectReadyForDeployment = async (project) => {
             "A deletion cleanup operation is currently in progress for this project.",
             409,
             "PROJECT_DELETION_IN_PROGRESS"
+        );
+    }
+
+    if (project.sourceUpdate && ["processing", "db_pending"].includes(project.sourceUpdate.status)) {
+        throw new ValidationError(
+            "A source update is currently in progress or pending reconciliation for this project.",
+            409,
+            "SOURCE_UPDATE_IN_PROGRESS"
         );
     }
 
@@ -806,6 +815,20 @@ export const retryRenderDeployment = async (req, res) => {
                 )
             );
         }
+        if (
+            req.project?.sourceUpdate &&
+            (["processing", "db_pending"].includes(req.project.sourceUpdate.status) ||
+                Boolean(req.project.sourceUpdate.pendingCommitSha))
+        ) {
+            return sendErrorResponse(
+                res,
+                new ValidationError(
+                    "A source update is currently in progress or pending recovery for this project.",
+                    409,
+                    "SOURCE_UPDATE_IN_PROGRESS"
+                )
+            );
+        }
 
         const { serviceId } = req.params;
         if (!isValidRenderServiceId(serviceId)) {
@@ -945,6 +968,17 @@ export const redeployRenderProject = async (req, res) => {
                 "PROJECT_ARCHIVED"
             );
         }
+        if (
+            req.project?.sourceUpdate &&
+            (["processing", "db_pending"].includes(req.project.sourceUpdate.status) ||
+                Boolean(req.project.sourceUpdate.pendingCommitSha))
+        ) {
+            throw new ValidationError(
+                "A source update is currently in progress or pending recovery for this project.",
+                409,
+                "SOURCE_UPDATE_IN_PROGRESS"
+            );
+        }
 
         const { serviceId } = req.params;
         if (!isValidRenderServiceId(serviceId)) {
@@ -1019,6 +1053,29 @@ export const redeployRenderProject = async (req, res) => {
                 defaultBranch: branch,
                 status: "active"
             });
+            if (trackedProject.github?.repositoryId) {
+                try {
+                    await createProjectVersion({
+                        projectId: trackedProject.id,
+                        userId: req.user.id,
+                        role: req.user.role,
+                        repositoryId: trackedProject.github.repositoryId,
+                        commitSha: uploadResult.commitSha,
+                        previousCommitSha: trackedProject.github.lastCommitSha || null,
+                        treeSha: uploadResult.treeSha || null,
+                        branch,
+                        source: "updated_upload",
+                        versionMessage: "Updated source uploaded via Render redeploy",
+                        uploadedZipFilename: req.file?.originalname || null,
+                        uploadedFilesCount: uploadResult.uploadedFilesCount
+                    });
+                } catch (versionErr) {
+                    console.warn(
+                        "[Render Redeploy] Version persistence warning:",
+                        versionErr?.code || versionErr?.name || "VersionError"
+                    );
+                }
+            }
             await defaultProjectService.persistRenderProvider({
                 projectId: trackedProject.id,
                 userId: req.user.id,

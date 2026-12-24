@@ -1,8 +1,9 @@
-import { MonitorSmartphone, ShieldCheck, UserRound } from 'lucide-react'
+import { MonitorSmartphone, Palette, ShieldCheck, UserRound } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 const SETTINGS_TABS = [
   { id: 'profile', label: 'My Profile', icon: UserRound },
+  { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'security', label: 'Security', icon: ShieldCheck },
   {
     id: 'sessions',
@@ -13,7 +14,7 @@ const SETTINGS_TABS = [
 
 export const SettingsNavigation = ({ activeTab, onTabChange }) => (
   <nav aria-label="Settings sections" className="min-w-0">
-    <ul className="grid grid-cols-1 gap-2 min-[440px]:grid-cols-3 lg:flex lg:flex-col lg:gap-1.5">
+    <ul className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:flex lg:flex-col lg:gap-1.5">
       {SETTINGS_TABS.map((tab) => {
         const Icon = tab.icon
         const isActive = activeTab === tab.id

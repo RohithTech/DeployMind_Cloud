@@ -13,6 +13,7 @@ import {
     ValidationError,
     isAllowedZipUpload
 } from "../utils/fileValidator.js";
+import { UPLOAD_LIMITS } from "../utils/uploadConfig.js";
 
 const initUploadContext = (req) => {
     if (!req.uploadContext) {
@@ -81,7 +82,7 @@ export const handleZipUpload = (req, res, next) => {
                 return res.status(413).json({
                     success: false,
                     code: "FILE_TOO_LARGE",
-                    message: "Uploaded ZIP file exceeds the 20 MB size limit."
+                    message: `Uploaded ZIP file exceeds the ${UPLOAD_LIMITS.maxUploadSizeLabel} size limit.`
                 });
             }
 

@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import authBackground from '@/assets/images/auth-background.webp'
+import { ThemeSwitcher } from '@/components/common/ThemeSwitcher'
 import { PASSWORD_RESET_CONSTANTS } from '@/validations/auth.schema'
 import '@/styles/auth.css'
 
@@ -120,8 +121,13 @@ export const AuthLayout = () => {
       {/* Subtle directional navy veil for contrast without hiding the cloud artwork */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 bg-gradient-to-b from-[#050918]/55 via-[#050918]/50 to-[#050918]/68 lg:bg-gradient-to-r lg:from-transparent lg:via-[#050918]/18 lg:to-[#050918]/52"
+        className="pointer-events-none fixed inset-0 bg-gradient-to-b from-[#050918]/55 via-[#050918]/50 to-[#050918]/68 dark:from-[#05070e]/75 dark:via-[#05070e]/68 dark:to-[#05070e]/85 lg:bg-gradient-to-r lg:from-transparent lg:via-[#050918]/18 lg:to-[#050918]/52 dark:lg:from-[#05070e]/35 dark:lg:via-[#05070e]/45 dark:lg:to-[#05070e]/78"
       />
+
+      {/* Compact theme switcher anchored cleanly in top-right safe area */}
+      <div className="fixed top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))] z-30">
+        <ThemeSwitcher variant="auth" />
+      </div>
 
       <main className="relative z-10 mx-auto grid min-h-dvh w-full max-w-[1440px] grid-cols-1 items-center pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-8 lg:grid-cols-12 lg:gap-8 lg:px-10 lg:py-6 xl:px-14">
         {/* Visual breathing room over the cloud deployment illustration on desktop */}

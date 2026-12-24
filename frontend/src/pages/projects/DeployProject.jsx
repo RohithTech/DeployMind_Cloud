@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Link, useLocation, useOutletContext, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { motion, useReducedMotion } from 'motion/react'
 import {
@@ -34,6 +34,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { useAuth } from '@/hooks/useAuth'
+import { useNotificationStore } from '@/store/notificationStore'
 import { useDeploymentLogs } from '@/hooks/useDeploymentLogs'
 import { useDeploymentStatus } from '@/hooks/useDeploymentStatus'
 import { useProject } from '@/hooks/useProject'
@@ -41,6 +42,7 @@ import {
   deployToCloudflare,
   deployToRender,
   normalizeDeploymentStatus,
+  publishProjectUpdate,
   retryCloudflareDeployment,
   retryRenderDeployment,
 } from '@/services/deployment.service'
@@ -59,6 +61,7 @@ const stripRetryToken = (response) => {
 export const DeployProject = () => {
   const { id } = useParams()
   const location = useLocation()
+  const navigate = useNavigate()
   const outletContext = useOutletContext()
   const setDynamicBreadcrumb = outletContext?.setDynamicBreadcrumb
   const queryClient = useQueryClient()
@@ -69,9 +72,24 @@ export const DeployProject = () => {
 
   const deployInFlightRef = useRef(false)
   const retryInFlightRef = useRef(false)
+  const autoPublishLockRef = useRef(false)
   const invalidatedTerminalKeyRef = useRef(null)
   // Kept strictly in ephemeral React memory — never rendered, logged, or persisted
   const retryTokenRef = useRef(null)
+
+  const publishUpdateState =
+    location.state?.mode === 'publish_update' &&
+    (location.state?.provider === 'render' ||
+      location.state?.provider === 'cloudflare')
+      ? {
+          provider: location.state.provider,
+          expectedVersionNumber: Number.isInteger(
+            location.state.expectedVersionNumber
+          )
+            ? location.state.expectedVersionNumber
+            : null,
+        }
+      : null
 
   const [userSelectedProvider, setUserSelectedProvider] = useState(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -82,6 +100,10 @@ export const DeployProject = () => {
   const [activeDeployment, setActiveDeployment] = useState(null)
   const [deploymentStartedAt, setDeploymentStartedAt] = useState(null)
   const [previousAttempts, setPreviousAttempts] = useState([])
+
+  const isUpdateMode = Boolean(
+    publishUpdateState || activeDeployment?.reusedExistingTarget
+  )
 
   // Clear ephemeral retry token on unmount (including navigation away or logout)
   useEffect(() => {
@@ -181,7 +203,7 @@ export const DeployProject = () => {
         ? deploymentStartedAt
         : null
 
-  // Invalidate user-scoped project caches once a deployment reaches terminal state
+  // Invalidate user-scoped project caches and record terminal notifications once
   useEffect(() => {
     if (!normalizedStatus?.isTerminal || !latestDeployment?.deployId) return
     const key = `${latestDeployment.provider}:${latestDeployment.deployId}:${normalizedStatus.statusCode}`
@@ -190,12 +212,124 @@ export const DeployProject = () => {
     queryClient.invalidateQueries({
       queryKey: ['projects', user?.id ?? null],
     })
-  }, [normalizedStatus, latestDeployment, queryClient, user?.id])
+
+    if (user?.id && project?.id) {
+      const store = useNotificationStore.getState()
+      const projectName = project.name || 'Your project'
+      const target = `/projects/${encodeURIComponent(String(project.id))}`
+      if (normalizedStatus.isSuccess) {
+        store.addNotification({
+          userId: user.id,
+          type: 'deployment_success',
+          severity: 'success',
+          title: 'Website published',
+          message: `${projectName} was published successfully.`,
+          projectId: project.id,
+          deploymentId: latestDeployment.deployId,
+          target,
+          dedupeKey: `deployment:${latestDeployment.provider}:${latestDeployment.deployId}:success`,
+        })
+      } else if (normalizedStatus.isCancelled) {
+        store.addNotification({
+          userId: user.id,
+          type: 'deployment_cancelled',
+          severity: 'warning',
+          title: 'Publishing cancelled',
+          message: `Publishing for ${projectName} was cancelled.`,
+          projectId: project.id,
+          deploymentId: latestDeployment.deployId,
+          target,
+          dedupeKey: `deployment:${latestDeployment.provider}:${latestDeployment.deployId}:cancelled`,
+        })
+      } else if (normalizedStatus.isFailure) {
+        store.addNotification({
+          userId: user.id,
+          type: 'deployment_failed',
+          severity: 'error',
+          title: 'Publishing failed',
+          message: `Review the deployment details for ${projectName}.`,
+          projectId: project.id,
+          deploymentId: latestDeployment.deployId,
+          target,
+          dedupeKey: `deployment:${latestDeployment.provider}:${latestDeployment.deployId}:failed`,
+        })
+      }
+    }
+  }, [normalizedStatus, latestDeployment, queryClient, user?.id, project?.id, project?.name])
+
+  const isSourceUpdateBlocking = Boolean(
+    project?.sourceUpdate?.isBusy || project?.sourceUpdate?.requiresRecovery
+  )
+
+  // Automatically trigger confirmed existing-target publish when handed off from PublishUpdateDialog
+  useEffect(() => {
+    if (
+      !publishUpdateState ||
+      !project?.id ||
+      isSourceUpdateBlocking ||
+      autoPublishLockRef.current ||
+      activeDeployment
+    ) {
+      return
+    }
+
+    autoPublishLockRef.current = true
+    deployInFlightRef.current = true
+    setIsSubmitting(true)
+    setSubmitError(null)
+    const startTs = Date.now()
+    const targetProvider = publishUpdateState.provider
+    const expectedVersion = publishUpdateState.expectedVersionNumber
+
+    // Immediately consume temporary router state so refresh/back/remount never replays the publish
+    navigate(location.pathname, { replace: true, state: null })
+
+    publishProjectUpdate(project.id, {
+      provider: targetProvider,
+      expectedVersionNumber: expectedVersion,
+    })
+      .then((response) => {
+        setDeploymentStartedAt(startTs)
+        setActiveDeployment(stripRetryToken(response))
+        if (user?.id && response?.deployId) {
+          const vLabel = response.versionNumber
+            ? `version ${response.versionNumber}`
+            : 'your latest version'
+          useNotificationStore.getState().addNotification({
+            userId: user.id,
+            type: 'deployment_started',
+            severity: 'info',
+            title: response.versionNumber
+              ? `Publishing version ${response.versionNumber}`
+              : 'Publishing update',
+            message: `Publishing ${vLabel} for ${project.name || 'your project'}.`,
+            projectId: project.id,
+            deploymentId: response.deployId,
+            versionNumber: response.versionNumber || undefined,
+            target: `/projects/${encodeURIComponent(String(project.id))}/deploy`,
+            dedupeKey: `deployment:${response.provider || targetProvider}:${response.deployId}:started`,
+          })
+        }
+        queryClient.invalidateQueries({
+          queryKey: ['projects', user?.id ?? null],
+        })
+      })
+      .catch((err) => {
+        if (!err?.canceled) {
+          setSubmitError(err)
+        }
+      })
+      .finally(() => {
+        deployInFlightRef.current = false
+        setIsSubmitting(false)
+      })
+  }, [publishUpdateState, project, isSourceUpdateBlocking, activeDeployment, queryClient, user?.id, navigate, location.pathname])
 
   const canStartDeploy = Boolean(
     project &&
       selectedProviderId &&
       !readiness.hasBlockers &&
+      !isSourceUpdateBlocking &&
       !isSubmitting &&
       !activeDeployment
   )
@@ -228,6 +362,19 @@ export const DeployProject = () => {
       retryTokenRef.current = response.retryToken || null
       setDeploymentStartedAt(startTs)
       setActiveDeployment(stripRetryToken(response))
+      if (user?.id && project?.id && response?.deployId) {
+        useNotificationStore.getState().addNotification({
+          userId: user.id,
+          type: 'deployment_started',
+          severity: 'info',
+          title: 'Publishing started',
+          message: `${project.name || 'Your project'} is being published.`,
+          projectId: project.id,
+          deploymentId: response.deployId,
+          target: `/projects/${encodeURIComponent(String(project.id))}/deploy`,
+          dedupeKey: `deployment:${response.provider || selectedProviderId}:${response.deployId}:started`,
+        })
+      }
       queryClient.invalidateQueries({
         queryKey: ['projects', user?.id ?? null],
       })
@@ -303,6 +450,19 @@ export const DeployProject = () => {
       setDeploymentStartedAt(startTs)
       invalidatedTerminalKeyRef.current = null
       setActiveDeployment(stripRetryToken(response))
+      if (user?.id && project?.id && response?.deployId) {
+        useNotificationStore.getState().addNotification({
+          userId: user.id,
+          type: 'deployment_started',
+          severity: 'info',
+          title: 'Publishing started',
+          message: `${project.name || 'Your project'} is being published.`,
+          projectId: project.id,
+          deploymentId: response.deployId,
+          target: `/projects/${encodeURIComponent(String(project.id))}/deploy`,
+          dedupeKey: `deployment:${response.provider || selectedProviderId}:${response.deployId}:started`,
+        })
+      }
       queryClient.invalidateQueries({
         queryKey: ['projects', user?.id ?? null],
       })
@@ -611,15 +771,25 @@ export const DeployProject = () => {
       <header className="min-w-0">
         <h2 className="break-words text-2xl font-semibold tracking-tight text-foreground sm:text-[26px]">
           {latestDeployment && normalizedStatus?.isSuccess
-            ? `Publish ${project.name}`
+            ? isUpdateMode
+              ? 'Your website has been updated!'
+              : `Publish ${project.name}`
             : latestDeployment &&
                 (normalizedStatus?.isFailure || normalizedStatus?.isCancelled)
-              ? `Publishing ${project.name}`
+              ? isUpdateMode
+                ? "We couldn't publish your update."
+                : `Publishing ${project.name}`
               : latestDeployment
-                ? `Publishing ${project.name}`
+                ? isUpdateMode && latestDeployment.versionNumber
+                  ? `Publishing version ${latestDeployment.versionNumber}`
+                  : `Publishing ${project.name}`
                 : submitError
-                  ? `Publishing ${project.name}`
-                  : 'Choose where to publish'}
+                  ? isUpdateMode
+                    ? "We couldn't publish your update."
+                    : `Publishing ${project.name}`
+                  : isUpdateMode && publishUpdateState?.expectedVersionNumber
+                    ? `Publishing version ${publishUpdateState.expectedVersionNumber}`
+                    : 'Choose where to publish'}
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
           {latestDeployment && normalizedStatus?.isSuccess
@@ -637,6 +807,42 @@ export const DeployProject = () => {
 
       {isFromWizard ? (
         <ProjectStepper currentStep={3} completedSteps={stepperCompleted} />
+      ) : null}
+
+      {isSourceUpdateBlocking ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <AlertCircle
+              className="mt-0.5 size-4 shrink-0 text-amber-700"
+              aria-hidden="true"
+            />
+            <div className="min-w-0">
+              <p className="font-medium">
+                {project.sourceUpdate?.isBusy
+                  ? 'Updating your project'
+                  : 'Your version update is incomplete'}
+              </p>
+              <p className="mt-0.5 text-xs leading-relaxed text-amber-900/85">
+                {project.sourceUpdate?.isBusy
+                  ? 'Wait for the current version update to finish before publishing.'
+                  : 'Complete the pending version update on the project page before publishing.'}
+              </p>
+            </div>
+          </div>
+          <Button
+            asChild
+            variant="outline"
+            size="sm"
+            className="min-h-9 shrink-0 border-amber-300 bg-white text-amber-950 hover:bg-amber-100"
+          >
+            <Link to={`/projects/${encodeURIComponent(project.id)}`}>
+              Open Project Details
+            </Link>
+          </Button>
+        </div>
       ) : null}
 
       {renderMainContent()}

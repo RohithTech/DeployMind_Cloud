@@ -900,3 +900,99 @@ export const retryCloudflareDeployment = async (projectName, options = {}) => {
     throw normalizeDeploymentError(error, { isSubmission: true })
   }
 }
+
+/**
+ * Publishes the latest confirmed source version to an EXISTING hosting target
+ * (Render service or Cloudflare Pages project) via POST /api/projects/:id/publish-update.
+ * Preserves existing service IDs, repositories, and production website URLs.
+ * Never creates duplicate services, repositories, or source versions.
+ */
+export const publishProjectUpdate = async (
+  projectId,
+  { provider, expectedVersionNumber } = {},
+  options = {}
+) => {
+  if (!projectId || typeof projectId !== 'string' || !projectId.trim()) {
+    throw {
+      isNormalizedDeploymentError: true,
+      canceled: false,
+      status: 400,
+      code: 'INVALID_PROJECT_ID',
+      uncertainOutcome: false,
+      retryAfterSeconds: null,
+      message: 'A valid project ID is required to publish an update.',
+    }
+  }
+
+  const normalizedProvider =
+    typeof provider === 'string' ? provider.trim().toLowerCase() : ''
+  if (normalizedProvider !== 'render' && normalizedProvider !== 'cloudflare') {
+    throw {
+      isNormalizedDeploymentError: true,
+      canceled: false,
+      status: 400,
+      code: 'INVALID_PROVIDER',
+      uncertainOutcome: false,
+      retryAfterSeconds: null,
+      message: 'Choose either Render or Cloudflare Pages to publish this update.',
+    }
+  }
+
+  const payload = { provider: normalizedProvider }
+  if (
+    expectedVersionNumber !== undefined &&
+    expectedVersionNumber !== null &&
+    Number.isInteger(Number(expectedVersionNumber)) &&
+    Number(expectedVersionNumber) >= 0
+  ) {
+    payload.expectedVersionNumber = Number(expectedVersionNumber)
+  }
+
+  try {
+    const response = await api.post(
+      `/projects/${encodeURIComponent(projectId.trim())}/publish-update`,
+      payload,
+      {
+        signal: options.signal,
+        timeout: options.timeout ?? DEPLOY_SUBMIT_TIMEOUT_MS,
+      }
+    )
+
+    const data = response?.data
+    if (!data || data.success !== true || !data.deployId) {
+      throw {
+        isNormalizedDeploymentError: true,
+        canceled: false,
+        status: 502,
+        code: data?.code || 'PUBLISH_UPDATE_FAILED',
+        uncertainOutcome: !data?.deployId,
+        retryAfterSeconds: null,
+        message:
+          sanitizeLogText(data?.message || data?.error) ||
+          'Update publish request was not accepted.',
+      }
+    }
+
+    const base = normalizeDeployResponse(data, normalizedProvider)
+    return {
+      ...base,
+      projectId: data.projectId ? String(data.projectId) : projectId.trim(),
+      versionId: data.versionId ? String(data.versionId) : null,
+      versionNumber: Number.isInteger(data.versionNumber)
+        ? data.versionNumber
+        : null,
+      requestedCommitSha:
+        typeof data.requestedCommitSha === 'string'
+          ? data.requestedCommitSha
+          : null,
+      exactCommitGuaranteed: Boolean(data.exactCommitGuaranteed),
+      productionUrl:
+        typeof data.productionUrl === 'string' && data.productionUrl.trim()
+          ? data.productionUrl.trim()
+          : base.liveUrl || null,
+      reusedExistingTarget: Boolean(data.reusedExistingTarget),
+    }
+  } catch (error) {
+    throw normalizeDeploymentError(error, { isSubmission: true })
+  }
+}

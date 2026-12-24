@@ -40,6 +40,13 @@ export const createOrUpdateRenderRecord = (record) => {
         serviceId: record.serviceId,
         deployId: record.deployId,
         buildId: record.buildId || null,
+        projectId: record.projectId || null,
+        userId: record.userId || null,
+        targetId: record.targetId || record.serviceId,
+        versionId: record.versionId || null,
+        versionNumber: Number.isInteger(record.versionNumber) ? record.versionNumber : null,
+        requestedCommitSha: record.requestedCommitSha || null,
+        actualCommitSha: record.actualCommitSha || null,
         projectName: record.projectName || null,
         framework: record.framework || null,
         provider: "render",
@@ -50,6 +57,9 @@ export const createOrUpdateRenderRecord = (record) => {
         status: record.status || "created",
         rawStatus: record.rawStatus || "created",
         liveUrl: record.liveUrl || null,
+        productionUrl: record.productionUrl || record.liveUrl || null,
+        startedAt: record.startedAt || now,
+        completedAt: record.completedAt || null,
         error: record.error || null,
         logsAvailable: record.logsAvailable !== undefined ? record.logsAvailable : null,
         logsNote: record.logsNote || null,
@@ -69,6 +79,30 @@ export const createOrUpdateRenderRecord = (record) => {
 export const getRenderRecord = (serviceId, deployId) => (
     renderDeployments.get(makeKey(serviceId, deployId)) || null
 );
+
+const RENDER_TERMINAL_STATUSES = new Set([
+    "live",
+    "build_failed",
+    "update_failed",
+    "pre_deploy_failed",
+    "canceled",
+    "deactivated",
+    "failed",
+    "cancelled"
+]);
+
+export const hasActiveRenderDeploymentForTarget = (serviceId) => {
+    if (typeof serviceId !== "string" || !serviceId) {
+        return false;
+    }
+    for (const record of renderDeployments.values()) {
+        if (record.serviceId !== serviceId) continue;
+        if (!RENDER_TERMINAL_STATUSES.has(String(record.status || "").toLowerCase())) {
+            return true;
+        }
+    }
+    return false;
+};
 
 export const appendRenderLogEntry = (serviceId, deployId, entry) => {
     const record = getRenderRecord(serviceId, deployId);

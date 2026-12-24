@@ -5,6 +5,7 @@ import {
   useNavigate,
   useOutletContext,
   useParams,
+  useSearchParams,
 } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { motion, useReducedMotion } from 'motion/react'
@@ -21,18 +22,32 @@ import {
   RefreshCw,
   Rocket,
   ShieldAlert,
+  UploadCloud,
 } from 'lucide-react'
 import { DeleteProjectDialog } from '@/components/projects/DeleteProjectDialog'
 import { EditProjectDialog } from '@/components/projects/EditProjectDialog'
+import { HostingProviderLogo } from '@/components/projects/HostingProviderBadge'
 import { ProjectActionsMenu } from '@/components/projects/ProjectActionsMenu'
 import { ProjectLifecycleBadge } from '@/components/projects/ProjectLifecycleBadge'
 import { RestoreProjectDialog } from '@/components/projects/RestoreProjectDialog'
 import { TechnologyIcon } from '@/components/projects/TechnologyIcon'
+import { PublishUpdateDialog } from '@/components/projects/deploy/PublishUpdateDialog'
+import { AutoDeploySettingsCard } from '@/components/projects/details/AutoDeploySettingsCard'
 import { ProjectBuildConfigSection } from '@/components/projects/details/ProjectBuildConfigSection'
 import { ProjectHostingSection } from '@/components/projects/details/ProjectHostingSection'
 import { ProjectOverviewCards } from '@/components/projects/details/ProjectOverviewCards'
 import { ProjectRepositorySection } from '@/components/projects/details/ProjectRepositorySection'
+import { UploadVersionDialog } from '@/components/projects/versions/UploadVersionDialog'
+import { VersionHistory } from '@/components/projects/versions/VersionHistory'
+import { VersionRecoveryBanner } from '@/components/projects/versions/VersionRecoveryBanner'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import {
   Tooltip,
   TooltipContent,
@@ -40,9 +55,11 @@ import {
 } from '@/components/ui/tooltip'
 import { useAuth } from '@/hooks/useAuth'
 import { useProject } from '@/hooks/useProject'
+import { useNotificationStore } from '@/store/notificationStore'
 import {
   mapProjectForDashboard,
   pinProject,
+  reconcileProjectVersion,
   unpinProject,
 } from '@/services/project.service'
 import {
@@ -77,17 +94,24 @@ export const ProjectDetails = () => {
   const { id } = useParams()
   const location = useLocation()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const outletContext = useOutletContext()
   const setDynamicBreadcrumb = outletContext?.setDynamicBreadcrumb
   const queryClient = useQueryClient()
-  const { user } = useAuth()
+  const { user, isAuthenticated } = useAuth()
   const prefersReducedMotion = useReducedMotion()
 
   const [editOpen, setEditOpen] = useState(false)
+  const [uploadVersionOpen, setUploadVersionOpen] = useState(false)
+  const [publishUpdateProvider, setPublishUpdateProvider] = useState(null)
   const [restoreOpen, setRestoreOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPinPending, setIsPinPending] = useState(false)
+  const [isReconcilingVersion, setIsReconcilingVersion] = useState(false)
+  const [isCheckingUpdateStatus, setIsCheckingUpdateStatus] = useState(false)
   const pinLockRef = useRef(false)
+  const reconcileLockRef = useRef(false)
+  const pollAttemptsRef = useRef(0)
 
   const userId = user?.id ?? null
 
@@ -98,6 +122,135 @@ export const ProjectDetails = () => {
     error,
     refetch,
   } = useProject(id)
+
+  // Bounded polling while backend reports active sourceUpdate processing
+  useEffect(() => {
+    const isBusy = Boolean(project?.sourceUpdate?.isBusy)
+    if (!isBusy || !isAuthenticated || !id || isError) {
+      pollAttemptsRef.current = 0
+      return undefined
+    }
+
+    const MAX_POLL_ATTEMPTS = 15
+    if (pollAttemptsRef.current >= MAX_POLL_ATTEMPTS) {
+      return undefined
+    }
+
+    const timer = window.setTimeout(() => {
+      pollAttemptsRef.current += 1
+      refetch()
+    }, 4000)
+
+    return () => window.clearTimeout(timer)
+  }, [project?.sourceUpdate?.isBusy, project?.updatedAt, isAuthenticated, id, isError, refetch])
+
+  const handleCheckUpdateStatus = useCallback(async () => {
+    if (isCheckingUpdateStatus) return
+    setIsCheckingUpdateStatus(true)
+    try {
+      await refetch()
+    } finally {
+      setIsCheckingUpdateStatus(false)
+    }
+  }, [isCheckingUpdateStatus, refetch])
+
+  const handleCompleteVersionSave = useCallback(async () => {
+    if (!id || reconcileLockRef.current) return
+    reconcileLockRef.current = true
+    setIsReconcilingVersion(true)
+
+    try {
+      const outcome = await reconcileProjectVersion(String(id))
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['projects', userId] }),
+        queryClient.invalidateQueries({
+          queryKey: ['projects', userId, 'detail', String(id)],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['project-versions', userId, String(id)],
+        }),
+        ...(Number.isInteger(outcome.versionNumber) && outcome.versionNumber > 0
+          ? [
+              queryClient.invalidateQueries({
+                queryKey: [
+                  'project-version',
+                  userId,
+                  String(id),
+                  outcome.versionNumber,
+                ],
+              }),
+            ]
+          : []),
+      ])
+
+      if (outcome.reconciled) {
+        toast.dismiss()
+        toast.success('Your project version has been saved successfully.')
+        if (userId && id) {
+          useNotificationStore.getState().addNotification({
+            userId,
+            type: 'version_recovered',
+            severity: 'success',
+            title: outcome.versionNumber
+              ? `Version ${outcome.versionNumber} saved`
+              : 'Version update completed',
+            message: 'Your pending version update has been saved successfully.',
+            projectId: id,
+            versionNumber: outcome.versionNumber || undefined,
+            target: `/projects/${encodeURIComponent(String(id))}`,
+            dedupeKey: `version:${id}:${outcome.versionNumber || 'latest'}:recovered`,
+          })
+        }
+      } else if (outcome.released) {
+        toast.dismiss()
+        toast.info(
+          outcome.message ||
+            'No new commit was applied on GitHub. Your project is ready to update again.'
+        )
+      } else {
+        toast.dismiss()
+        toast.info(
+          outcome.message || 'No pending version save was found for this project.'
+        )
+      }
+      await refetch()
+    } catch (err) {
+      if (err?.canceled) return
+      toast.dismiss()
+      toast.error('Could not complete version save', {
+        description: err?.message || 'Please check the update status and try again.',
+      })
+      await refetch()
+    } finally {
+      reconcileLockRef.current = false
+      setIsReconcilingVersion(false)
+    }
+  }, [id, queryClient, userId, refetch])
+
+  // Open Upload New Version dialog when linked via ?action=upload-version
+  useEffect(() => {
+    if (searchParams.get('action') !== 'upload-version' || !project) return
+    const sourceUpdateBlocked = Boolean(
+      project.sourceUpdate?.isBusy || project.sourceUpdate?.requiresRecovery
+    )
+    const eligibleForUpload =
+      project.status === 'active' &&
+      !sourceUpdateBlocked &&
+      Boolean(
+        project.github?.repositoryId &&
+          project.github?.name &&
+          project.github?.lastCommitSha
+      ) &&
+      !['processing', 'partially_completed', 'failed', 'uncertain'].includes(
+        project.deletion?.cleanupStatus || ''
+      )
+    if (eligibleForUpload) {
+      setUploadVersionOpen(true)
+    }
+    const next = new URLSearchParams(searchParams)
+    next.delete('action')
+    setSearchParams(next, { replace: true })
+  }, [project, searchParams, setSearchParams])
 
   // Publish dynamic breadcrumb: Projects / Project Name
   useEffect(() => {
@@ -196,6 +349,17 @@ export const ProjectDetails = () => {
       await queryClient.invalidateQueries({
         queryKey: ['projects', userId],
       })
+      if (userId && deletedId) {
+        useNotificationStore.getState().addNotification({
+          userId,
+          type: 'project_deleted',
+          severity: 'info',
+          title: 'Project removed',
+          message: `${project?.name || 'Your project'} has been removed from your workspace.`,
+          target: '/projects',
+          dedupeKey: `project:${deletedId}:deleted`,
+        })
+      }
       navigate('/projects', { replace: true })
     },
     [queryClient, userId, id, navigate]
@@ -220,6 +384,18 @@ export const ProjectDetails = () => {
         })
         queryClient.removeQueries({
           queryKey: ['deployment-logs', userId, targetId],
+        })
+      }
+      if (userId && targetId) {
+        useNotificationStore.getState().addNotification({
+          userId,
+          type: 'project_cleanup_attention',
+          severity: 'warning',
+          title: 'Cleanup needs attention',
+          message: `Some resources for ${project?.name || 'your project'} could not be removed.`,
+          projectId: targetId,
+          target: `/projects/${encodeURIComponent(targetId)}`,
+          dedupeKey: `project:${targetId}:cleanup_attention`,
         })
       }
     },
@@ -320,7 +496,72 @@ export const ProjectDetails = () => {
     cleanupStatus === 'failed' ||
     cleanupStatus === 'uncertain'
 
-  const canDeployWebsite = eligibility.canDeploy && !isDeletionProcessing && !isArchived
+  const latestVersionNumber = Number.isInteger(project.latestVersionNumber)
+    ? project.latestVersionNumber
+    : 0
+  const hasCompleteGitHub = Boolean(
+    project.github?.repositoryId &&
+      project.github?.name &&
+      project.github?.lastCommitSha
+  )
+  const sourceUpdate = project.sourceUpdate || null
+  const isSourceUpdateBlocking = Boolean(
+    sourceUpdate?.isBusy || sourceUpdate?.requiresRecovery
+  )
+  const canUploadVersion =
+    project.status === 'active' &&
+    hasCompleteGitHub &&
+    !isDeletionProcessing &&
+    !hasIncompleteCleanup &&
+    !isSourceUpdateBlocking
+  const canDeployWebsite =
+    eligibility.canDeploy &&
+    !isDeletionProcessing &&
+    !isArchived &&
+    !isSourceUpdateBlocking
+
+  const connectedProviders = [
+    project.providers?.render?.serviceId
+      ? {
+          id: 'render',
+          label: 'Render',
+          url: getSafeHttpUrl(project.providers.render.liveUrl),
+        }
+      : null,
+    project.providers?.cloudflare?.projectName
+      ? {
+          id: 'cloudflare',
+          label: 'Cloudflare Pages',
+          url: getSafeHttpUrl(project.providers.cloudflare.liveUrl),
+        }
+      : null,
+  ].filter(Boolean)
+  const hasExistingHosting = connectedProviders.length > 0
+
+  const handleOpenPublishUpdate = () => {
+    if (connectedProviders.length === 1) {
+      setPublishUpdateProvider(connectedProviders[0].id)
+      return
+    }
+    if (connectedProviders.length > 1) {
+      navigate(`/projects/${encodeURIComponent(project.id)}/deploy`)
+    }
+  }
+
+  const handleConfirmPublishUpdate = (providerKey) => {
+    navigate(`/projects/${encodeURIComponent(project.id)}/deploy`, {
+      state: {
+        mode: 'publish_update',
+        provider: providerKey,
+        expectedVersionNumber: latestVersionNumber,
+      },
+    })
+  }
+
+  const handleScrollToHistory = () => {
+    const el = document.getElementById('version-history')
+    el?.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'start' })
+  }
 
   return (
     <motion.div
@@ -414,6 +655,14 @@ export const ProjectDetails = () => {
         </div>
       ) : null}
 
+      <VersionRecoveryBanner
+        sourceUpdate={sourceUpdate}
+        isReconciling={isReconcilingVersion}
+        isCheckingStatus={isCheckingUpdateStatus}
+        onCompleteSave={handleCompleteVersionSave}
+        onCheckStatus={handleCheckUpdateStatus}
+      />
+
       {/* Project Header */}
       <header className="rounded-xl border border-border bg-card p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
@@ -436,6 +685,21 @@ export const ProjectDetails = () => {
                 <h1 className="break-all text-xl font-bold tracking-tight text-foreground sm:text-2xl">
                   {project.name}
                 </h1>
+                {latestVersionNumber > 0 ? (
+                  <Badge
+                    variant="outline"
+                    className="h-5 rounded-full border-violet-200 bg-accent/60 px-2 font-mono text-[11px] font-semibold text-primary"
+                  >
+                    v{latestVersionNumber}
+                  </Badge>
+                ) : (
+                  <Badge
+                    variant="outline"
+                    className="h-5 rounded-full border-border bg-background px-2 text-[11px] font-medium text-muted-foreground"
+                  >
+                    Legacy
+                  </Badge>
+                )}
                 <ProjectLifecycleBadge status={project.status} />
               </div>
 
@@ -456,13 +720,69 @@ export const ProjectDetails = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
-            {canDeployWebsite ? (
-              <Button asChild className="min-h-10 gap-1.5 px-4 sm:min-h-9">
-                <Link to={`/projects/${encodeURIComponent(project.id)}/deploy`}>
-                  <Rocket className="size-4" aria-hidden="true" />
-                  <span>Deploy Website</span>
-                </Link>
+            {canUploadVersion ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setUploadVersionOpen(true)}
+                className="min-h-10 gap-1.5 bg-white px-3.5 sm:min-h-9"
+              >
+                <UploadCloud className="size-4" aria-hidden="true" />
+                <span>Upload New Version</span>
               </Button>
+            ) : null}
+
+            {canDeployWebsite ? (
+              connectedProviders.length === 1 ? (
+                <Button
+                  type="button"
+                  onClick={() => setPublishUpdateProvider(connectedProviders[0].id)}
+                  className="min-h-10 gap-1.5 px-4 sm:min-h-9"
+                >
+                  <Rocket className="size-4" aria-hidden="true" />
+                  <span>Publish Update</span>
+                </Button>
+              ) : connectedProviders.length > 1 ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      className="min-h-10 gap-1.5 px-4 sm:min-h-9"
+                    >
+                      <Rocket className="size-4" aria-hidden="true" />
+                      <span>Publish Update</span>
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-60">
+                    {connectedProviders.map((prov) => (
+                      <DropdownMenuItem
+                        key={prov.id}
+                        onSelect={() => setPublishUpdateProvider(prov.id)}
+                        className="cursor-pointer gap-2 py-2"
+                      >
+                        <HostingProviderLogo provider={prov.id} className="size-4" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium text-foreground">
+                            {prov.label}
+                          </p>
+                          {prov.url ? (
+                            <p className="truncate text-[11px] text-muted-foreground">
+                              {prov.url.replace(/^https?:\/\//i, '')}
+                            </p>
+                          ) : null}
+                        </div>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : (
+                <Button asChild className="min-h-10 gap-1.5 px-4 sm:min-h-9">
+                  <Link to={`/projects/${encodeURIComponent(project.id)}/deploy`}>
+                    <Rocket className="size-4" aria-hidden="true" />
+                    <span>Deploy Website</span>
+                  </Link>
+                </Button>
+              )
             ) : (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -485,7 +805,9 @@ export const ProjectDetails = () => {
                 <TooltipContent side="bottom" align="end">
                   {isDeletionProcessing
                     ? 'Cannot deploy while deletion cleanup is running.'
-                    : eligibility.reason}
+                    : isSourceUpdateBlocking
+                      ? 'Complete or wait for the pending version update before publishing.'
+                      : eligibility.reason}
                 </TooltipContent>
               </Tooltip>
             )}
@@ -503,7 +825,7 @@ export const ProjectDetails = () => {
               </Button>
             ) : null}
 
-            {!isArchived && !isDeletionProcessing ? (
+            {!isArchived && !isDeletionProcessing && !isSourceUpdateBlocking ? (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
@@ -532,16 +854,29 @@ export const ProjectDetails = () => {
               project={mappedProject}
               showViewProject={false}
               onEditProject={
-                isDeletionProcessing || isArchived ? undefined : () => setEditOpen(true)
+                isDeletionProcessing || isArchived || isSourceUpdateBlocking
+                  ? undefined
+                  : () => setEditOpen(true)
+              }
+              onUploadVersion={
+                canUploadVersion ? () => setUploadVersionOpen(true) : undefined
               }
               onTogglePin={
-                isDeletionProcessing || isArchived ? undefined : handleTogglePin
+                isDeletionProcessing || isArchived || isSourceUpdateBlocking
+                  ? undefined
+                  : handleTogglePin
               }
               isPinPending={isPinPending}
               onRestoreProject={
-                isDeletionProcessing || !isArchived ? undefined : () => setRestoreOpen(true)
+                isDeletionProcessing || !isArchived
+                  ? undefined
+                  : () => setRestoreOpen(true)
               }
-              onDeleteProject={isDeletionProcessing ? undefined : () => setDeleteOpen(true)}
+              onDeleteProject={
+                isDeletionProcessing || isSourceUpdateBlocking
+                  ? undefined
+                  : () => setDeleteOpen(true)
+              }
             />
           </div>
         </div>
@@ -551,14 +886,60 @@ export const ProjectDetails = () => {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="min-w-0 space-y-5 lg:col-span-7">
           <ProjectOverviewCards project={project} />
+          <VersionHistory
+            project={project}
+            projectId={project.id}
+            latestVersionNumber={latestVersionNumber}
+            repositoryUrl={project.github?.repositoryUrl || null}
+            canUploadVersion={canUploadVersion}
+            canRestoreVersion={canUploadVersion}
+            hasExistingHosting={hasExistingHosting}
+            canDeploy={canDeployWebsite}
+            onUploadVersion={() => setUploadVersionOpen(true)}
+            onPublishUpdate={handleOpenPublishUpdate}
+            onVersionRestored={() => {
+              refetch()
+            }}
+          />
           <ProjectBuildConfigSection project={project} />
         </div>
 
         <div className="min-w-0 space-y-5 lg:col-span-5">
           <ProjectHostingSection project={project} canDeploy={canDeployWebsite} />
+          <AutoDeploySettingsCard
+            project={project}
+            disabled={isArchived || isDeletionProcessing || isSourceUpdateBlocking}
+            onUpdated={() => {
+              refetch()
+            }}
+          />
           <ProjectRepositorySection project={project} />
         </div>
       </div>
+
+      <UploadVersionDialog
+        project={project}
+        open={uploadVersionOpen}
+        onOpenChange={setUploadVersionOpen}
+        canDeploy={canDeployWebsite}
+        hasExistingHosting={hasExistingHosting}
+        onPublishUpdate={handleOpenPublishUpdate}
+        onVersionSaved={() => {
+          refetch()
+        }}
+        onViewHistory={handleScrollToHistory}
+        onRefreshProject={() => refetch()}
+      />
+
+      <PublishUpdateDialog
+        open={Boolean(publishUpdateProvider)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPublishUpdateProvider(null)
+        }}
+        project={project}
+        provider={publishUpdateProvider}
+        onConfirm={handleConfirmPublishUpdate}
+      />
 
       <EditProjectDialog
         project={project}

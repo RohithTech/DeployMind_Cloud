@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { UPLOAD_LIMITS } from "./uploadConfig.js";
 
-export const MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB
+export const MAX_UPLOAD_SIZE_BYTES = UPLOAD_LIMITS.maxUploadSizeBytes;
 
 const ALLOWED_ZIP_MIME_TYPES = new Set([
     "application/zip",
@@ -21,9 +22,17 @@ const EXCLUDED_DIRS = new Set([
     ".git",
     "node_modules",
     "__macosx",
+    ".cache",
+    ".vite",
     ".tmp",
-    ".temp"
+    ".temp",
+    "coverage",
+    "__pycache__"
 ]);
+
+const EXCLUDED_MULTI_SEGMENT_PREFIXES = [
+    ".next/cache"
+];
 
 const EXCLUDED_FILE_PATTERNS = [
     /^\.env$/i,
@@ -120,7 +129,7 @@ export const validateZipFileSignature = async (filePath) => {
         }
         if (stats.size > MAX_UPLOAD_SIZE_BYTES) {
             throw new ValidationError(
-                "Uploaded ZIP file exceeds the 20 MB limit.",
+                `Uploaded ZIP file exceeds the ${UPLOAD_LIMITS.maxUploadSizeLabel} limit.`,
                 413,
                 "FILE_TOO_LARGE"
             );
@@ -158,8 +167,18 @@ export const shouldExcludeRelativePath = (relativePosixPath) => {
         return true;
     }
 
+    const lowered = segments.map((s) => s.toLowerCase());
+    for (const prefix of EXCLUDED_MULTI_SEGMENT_PREFIXES) {
+        const prefixParts = prefix.split("/");
+        for (let i = 0; i <= lowered.length - prefixParts.length; i += 1) {
+            if (prefixParts.every((p, idx) => lowered[i + idx] === p)) {
+                return true;
+            }
+        }
+    }
+
     for (let i = 0; i < segments.length - 1; i += 1) {
-        if (EXCLUDED_DIRS.has(segments[i].toLowerCase())) {
+        if (EXCLUDED_DIRS.has(lowered[i])) {
             return true;
         }
     }

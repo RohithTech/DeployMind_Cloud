@@ -15,6 +15,8 @@ import {
   User,
 } from 'lucide-react'
 import { getUserInitials } from '@/utils/authError'
+import { ThemeSwitcher } from '@/components/common/ThemeSwitcher'
+import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { GlobalSearch } from '@/components/layout/GlobalSearch'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
@@ -357,6 +359,12 @@ export const Navbar = ({
               </PopoverContent>
             </Popover>
           ) : null}
+
+          {/* Theme Switcher */}
+          <ThemeSwitcher />
+
+          {/* Session Notification Center */}
+          <NotificationBell />
 
           {/* User Profile Dropdown */}
           <DropdownMenu>

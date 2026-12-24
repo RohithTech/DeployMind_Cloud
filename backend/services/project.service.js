@@ -446,6 +446,18 @@ export const createProjectService = (deps = {}) => {
             );
         }
 
+        if (
+            existing.sourceUpdate &&
+            (["processing", "db_pending"].includes(existing.sourceUpdate.status) ||
+                Boolean(existing.sourceUpdate.pendingCommitSha))
+        ) {
+            throw new ValidationError(
+                "Cannot edit this project while a version update is in progress or pending recovery.",
+                409,
+                "SOURCE_UPDATE_IN_PROGRESS"
+            );
+        }
+
         if (validated.slug && validated.slug !== existing.slug) {
             const conflict = await ProjectModel.findOne({
                 _id: { $ne: existing._id },
@@ -1009,6 +1021,18 @@ export const createProjectService = (deps = {}) => {
                 "A deletion cleanup operation is already in progress for this project.",
                 409,
                 "PROJECT_DELETION_IN_PROGRESS"
+            );
+        }
+
+        if (
+            existing.sourceUpdate &&
+            (["processing", "db_pending"].includes(existing.sourceUpdate.status) ||
+                Boolean(existing.sourceUpdate.pendingCommitSha))
+        ) {
+            throw new ValidationError(
+                "Cannot delete this project while a version update is in progress or pending recovery.",
+                409,
+                "SOURCE_UPDATE_IN_PROGRESS"
             );
         }
 

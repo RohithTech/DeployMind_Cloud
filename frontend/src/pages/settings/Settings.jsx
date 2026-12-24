@@ -1,4 +1,5 @@
 import { useSearchParams } from 'react-router-dom'
+import { AppearanceSettings } from '@/components/settings/AppearanceSettings'
 import { ProfileSettings } from '@/components/settings/ProfileSettings'
 import { SecuritySettings } from '@/components/settings/SecuritySettings'
 import { SessionSettings } from '@/components/settings/SessionSettings'
@@ -7,7 +8,7 @@ import { SettingsNavigation } from '@/components/settings/SettingsNavigation'
 export const Settings = () => {
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedTab = searchParams.get('tab')
-  const activeTab = ['profile', 'security', 'sessions'].includes(requestedTab)
+  const activeTab = ['profile', 'appearance', 'security', 'sessions'].includes(requestedTab)
     ? requestedTab
     : 'profile'
 
@@ -38,6 +39,11 @@ export const Settings = () => {
         {activeTab === 'profile' ? (
           <section aria-label="My Profile settings" className="min-w-0">
             <ProfileSettings />
+          </section>
+        ) : null}
+        {activeTab === 'appearance' ? (
+          <section aria-label="Appearance settings" className="min-w-0">
+            <AppearanceSettings />
           </section>
         ) : null}
         {activeTab === 'security' ? (
