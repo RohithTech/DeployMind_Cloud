@@ -408,10 +408,20 @@ export const Navbar = ({
               className="w-52 rounded-xl border border-border bg-popover p-1.5 shadow-sm"
             >
               <DropdownMenuLabel className="px-2.5 py-2">
-                <p className="truncate text-sm font-semibold text-foreground">
-                  {displayName}
-                </p>
-                <p className="truncate text-xs font-normal text-muted-foreground">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="truncate text-sm font-semibold text-foreground">
+                    {displayName}
+                  </p>
+                  {isSignedIn && user.role ? (
+                    <Badge
+                      variant="secondary"
+                      className="h-5 shrink-0 px-1.5 text-[10px] font-medium capitalize"
+                    >
+                      {user.role}
+                    </Badge>
+                  ) : null}
+                </div>
+                <p className="mt-0.5 truncate text-xs font-normal text-muted-foreground">
                   {isSignedIn ? user.email || 'Authenticated account' : 'Not signed in'}
                 </p>
               </DropdownMenuLabel>

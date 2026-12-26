@@ -27,7 +27,7 @@ export const GettingStarted = () => {
   return (
     <section
       aria-labelledby="getting-started-heading"
-      className="rounded-xl border border-violet-200/80 bg-gradient-to-br from-accent/70 via-white to-white p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-7 lg:p-8"
+      className="rounded-xl border border-border bg-gradient-to-br from-accent/60 via-card to-card p-6 shadow-xs sm:p-7 lg:p-8"
     >
       <div className="max-w-2xl">
         <h3

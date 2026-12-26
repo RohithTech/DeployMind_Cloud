@@ -14,6 +14,11 @@ const AuthLayout = lazy(() =>
 const Login = lazy(() =>
   import('@/pages/auth/Login').then((mod) => ({ default: mod.Login }))
 )
+const GoogleCallback = lazy(() =>
+  import('@/pages/auth/GoogleCallback').then((mod) => ({
+    default: mod.GoogleCallback,
+  }))
+)
 const Register = lazy(() =>
   import('@/pages/auth/Register').then((mod) => ({ default: mod.Register }))
 )
@@ -58,6 +63,11 @@ const ProjectDetails = lazy(() =>
 const HelpCenter = lazy(() =>
   import('@/pages/help/HelpCenter').then((mod) => ({
     default: mod.HelpCenter,
+  }))
+)
+const Deployments = lazy(() =>
+  import('@/pages/deployments/Deployments').then((mod) => ({
+    default: mod.Deployments,
   }))
 )
 const Settings = lazy(() =>
@@ -117,6 +127,15 @@ const router = createBrowserRouter([
   {
     path: '/',
     element: <RootRedirect />,
+    errorElement: <RouteErrorBoundary />,
+  },
+  {
+    path: '/auth/google/callback',
+    element: (
+      <Suspense fallback={<AuthRouteFallback />}>
+        <GoogleCallback />
+      </Suspense>
+    ),
     errorElement: <RouteErrorBoundary />,
   },
   {
@@ -334,7 +353,7 @@ const router = createBrowserRouter([
             handle: {
               title: 'Deployments',
             },
-            element: <ComingSoonNotice />,
+            element: <Deployments />,
           },
           {
             path: '/settings',

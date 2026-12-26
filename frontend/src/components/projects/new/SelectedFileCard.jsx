@@ -12,11 +12,11 @@ export const SelectedFileCard = ({
   if (!file) return null
 
   return (
-    <div className="flex flex-col gap-4 rounded-xl border border-violet-200/80 bg-accent/40 p-4 sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col gap-4 rounded-xl border border-primary/25 bg-accent/40 p-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex min-w-0 items-start gap-3">
         <div
           aria-hidden="true"
-          className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-white text-primary shadow-xs ring-1 ring-violet-200/80"
+          className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-white text-primary shadow-xs ring-1 ring-primary/20"
         >
           <FileArchive className="size-5" strokeWidth={1.9} />
         </div>
@@ -29,7 +29,7 @@ export const SelectedFileCard = ({
             <span className="tabular-nums">{formatFileSize(file.size)}</span>
             <Badge
               variant="outline"
-              className="h-5 rounded-full border-violet-200 bg-white px-2 text-[11px] font-medium text-primary"
+              className="h-5 rounded-full border-primary/25 bg-white px-2 text-[11px] font-medium text-primary"
             >
               Ready for analysis
             </Badge>

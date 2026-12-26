@@ -274,7 +274,7 @@ const normalizeServiceResponse = (rawData, expectedOwnerId = null, expectedEnvir
     };
 };
 
-const listServiceDeploys = async (serviceId, limit = 1) => {
+export const listServiceDeploys = async (serviceId, limit = 1) => {
     const data = await renderRequest(
         `/services/${encodeURIComponent(serviceId)}/deploys?limit=${limit}`
     );
@@ -284,6 +284,44 @@ const listServiceDeploys = async (serviceId, limit = 1) => {
     }
 
     return data.map((item) => (item && item.deploy ? item.deploy : item)).filter(Boolean);
+};
+
+export const findStaticSiteServiceByName = async (name) => {
+    if (typeof name !== "string" || !name.trim()) {
+        return null;
+    }
+    const { ownerId, environmentId } = getRenderConfig();
+    const params = new URLSearchParams({
+        name: name.trim(),
+        type: "static_site",
+        limit: "5"
+    });
+    if (ownerId) {
+        params.append("ownerId", ownerId);
+    }
+    const data = await renderRequest(`/services?${params.toString()}`);
+    if (!Array.isArray(data)) {
+        return null;
+    }
+    const match = data
+        .map((item) => (item && item.service ? item.service : item))
+        .find(
+            (svc) =>
+                svc &&
+                svc.name === name.trim() &&
+                (!ownerId || !svc.ownerId || svc.ownerId === ownerId) &&
+                (!environmentId || !svc.environmentId || svc.environmentId === environmentId)
+        );
+    return match ? normalizeServiceResponse(match, ownerId, environmentId) : null;
+};
+
+export const fetchRenderBuildLogs = async ({
+    serviceId,
+    buildId = null,
+    startTime = null,
+    endTime = null
+}) => {
+    return fetchBuildLogsPage({ serviceId, buildId, startTime, endTime });
 };
 
 export const triggerDeploy = async (serviceId, { clearCache = "do_not_clear", commitId = null } = {}) => {

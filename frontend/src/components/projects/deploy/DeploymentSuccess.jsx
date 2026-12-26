@@ -19,12 +19,12 @@ import { cn } from '@/lib/utils'
 import { getSafeHttpUrl } from '@/utils/projectFormat'
 import { PROVIDER_DEFINITIONS } from '@/utils/providerCompatibility'
 
-const formatDuration = (startedAt, completedAt, durationMs) => {
+const formatDuration = (durationMs, timings) => {
   const ms =
-    typeof durationMs === 'number' && durationMs > 0
-      ? durationMs
-      : startedAt && completedAt
-        ? Math.max(0, completedAt - startedAt)
+    typeof timings?.totalDurationMs === 'number' && timings.totalDurationMs > 0
+      ? timings.totalDurationMs
+      : typeof durationMs === 'number' && durationMs > 0
+        ? durationMs
         : null
   if (ms === null) return null
   const totalSec = Math.round(ms / 1000)
@@ -36,8 +36,6 @@ const formatDuration = (startedAt, completedAt, durationMs) => {
 export const DeploymentSuccess = ({
   project,
   deployment,
-  startedAt,
-  completedAt,
   logsState = null,
 }) => {
   const prefersReducedMotion = useReducedMotion()
@@ -50,14 +48,15 @@ export const DeploymentSuccess = ({
     (p) => p.id === deployment?.provider
   )
   const durationLabel = formatDuration(
-    startedAt,
-    completedAt,
-    deployment?.durationMs
+    deployment?.durationMs,
+    deployment?.timings
   )
-  const shortSha = project?.github?.lastCommitSha
-    ? String(project.github.lastCommitSha).slice(0, 7)
-    : null
-  const projectName = project?.name || deployment?.projectName || 'Your website'
+  const shortSha = deployment?.commitSha
+    ? String(deployment.commitSha).slice(0, 7)
+    : project?.github?.lastCommitSha
+      ? String(project.github.lastCommitSha).slice(0, 7)
+      : null
+  const projectName = project?.name || 'Your website'
 
   const handleCopyUrl = async () => {
     if (!safeLiveUrl || !navigator?.clipboard?.writeText) {
@@ -77,44 +76,51 @@ export const DeploymentSuccess = ({
 
   const handleShareWebsite = async () => {
     if (!safeLiveUrl) return
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function'
+    ) {
       try {
         await navigator.share({
           title: projectName,
-          text: `Check out ${projectName} published with DeployMind.`,
+          text: `Check out ${projectName} deployed with DeployMind.`,
           url: safeLiveUrl,
         })
         return
       } catch (err) {
-        // User dismissed share sheet — do not show error or copy unexpectedly
         if (err?.name === 'AbortError') return
       }
     }
-    // Fallback to Copy Link when Web Share API is unavailable
     handleCopyUrl()
   }
 
   const summaryItems = [
-    { label: 'Project name', value: projectName },
-    {
-      label: 'Hosting platform',
-      value: providerMeta?.name || deployment?.provider || '—',
-    },
-    ...(durationLabel
-      ? [{ label: 'Duration', value: durationLabel }]
+    { label: 'Provider', value: providerMeta?.name || deployment?.provider || '—' },
+    { label: 'Framework', value: project?.detectedFramework || '—' },
+    ...(deployment?.versionNumber
+      ? [{ label: 'Version', value: `v${deployment.versionNumber}` }]
       : []),
+    ...(durationLabel ? [{ label: 'Duration', value: durationLabel }] : []),
   ]
 
   const technicalItems = [
-    { label: 'Deployment ID', value: deployment?.deployId || '—', mono: true },
+    {
+      label: 'Deployment ID',
+      value: deployment?.deploymentId || '—',
+      mono: true,
+    },
     { label: 'Commit SHA', value: shortSha || '—', mono: true },
     {
       label: 'Completed at',
-      value: completedAt
-        ? format(new Date(completedAt), 'MMM d, yyyy, h:mm a')
+      value: deployment?.completedAt
+        ? format(new Date(deployment.completedAt), 'MMM d, yyyy, h:mm a')
         : '—',
     },
-    { label: 'Provider target', value: deployment?.targetId || '—', mono: true },
+    {
+      label: 'Provider service',
+      value: deployment?.providerServiceId || '—',
+      mono: true,
+    },
   ]
 
   return (
@@ -130,7 +136,7 @@ export const DeploymentSuccess = ({
     >
       <section
         aria-labelledby="deploy-success-heading"
-        className="rounded-xl border border-emerald-200/80 bg-card p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-7"
+        className="rounded-xl border border-emerald-200/80 bg-card p-5 shadow-sm dark:border-emerald-900/60 sm:p-7"
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 items-start gap-3.5">
@@ -142,7 +148,7 @@ export const DeploymentSuccess = ({
                   ? { duration: 0 }
                   : { duration: 0.35, ease: [0.22, 1, 0.36, 1] }
               }
-              className="flex size-12 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-success ring-1 ring-emerald-200/80"
+              className="flex size-12 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-success ring-1 ring-emerald-200/80 dark:bg-emerald-950/60 dark:ring-emerald-900"
             >
               <CircleCheck className="size-6" aria-hidden="true" />
             </motion.div>
@@ -156,8 +162,8 @@ export const DeploymentSuccess = ({
               </h3>
               <p className="mt-1 text-sm text-muted-foreground">
                 {hasLiveUrl
-                  ? 'Your project has been published successfully.'
-                  : 'Your deployment finished, but the website link is not available yet.'}
+                  ? `${projectName} has been deployed and confirmed live by the provider.`
+                  : 'The deployment finished, but the live URL was not returned by the provider.'}
               </p>
             </div>
           </div>
@@ -165,20 +171,20 @@ export const DeploymentSuccess = ({
           <DeploymentStatusBadge status={deployment?.status} />
         </div>
 
-        {/* Prominent Live URL Card */}
+        {/* Verified Live URL Card */}
         <div
           className={cn(
             'mt-6 rounded-xl border p-4 sm:p-5',
             hasLiveUrl
-              ? 'border-emerald-200 bg-emerald-50/55'
-              : 'border-amber-200 bg-amber-50/55'
+              ? 'border-emerald-200 bg-emerald-50/55 dark:border-emerald-900/60 dark:bg-emerald-950/30'
+              : 'border-amber-200 bg-amber-50/55 dark:border-amber-900/60 dark:bg-amber-950/30'
           )}
         >
           {hasLiveUrl ? (
             <div className="space-y-3.5">
               <div className="min-w-0">
-                <p className="text-xs font-medium text-emerald-900">
-                  Live website link
+                <p className="text-xs font-medium text-emerald-900 dark:text-emerald-300">
+                  Live website URL
                 </p>
                 <a
                   href={safeLiveUrl}
@@ -198,14 +204,14 @@ export const DeploymentSuccess = ({
                 <Button
                   size="sm"
                   asChild
-                  className="h-11 gap-1.5 bg-primary px-4 text-primary-foreground hover:bg-primary-hover sm:h-9"
+                  className="h-10 gap-1.5 bg-primary px-4 text-primary-foreground hover:bg-primary-hover sm:h-9"
                 >
                   <a
                     href={safeLiveUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    <span>Visit Website</span>
+                    <span>Open Website</span>
                     <ExternalLink className="size-3.5" aria-hidden="true" />
                   </a>
                 </Button>
@@ -215,7 +221,7 @@ export const DeploymentSuccess = ({
                   variant="outline"
                   size="sm"
                   onClick={handleCopyUrl}
-                  className="h-11 gap-1.5 bg-white px-3.5 sm:h-9"
+                  className="h-10 gap-1.5 px-3.5 sm:h-9"
                 >
                   {copyState === 'copied' ? (
                     <>
@@ -236,7 +242,7 @@ export const DeploymentSuccess = ({
                   ) : (
                     <>
                       <Copy className="size-3.5" aria-hidden="true" />
-                      <span>Copy Link</span>
+                      <span>Copy URL</span>
                     </>
                   )}
                 </Button>
@@ -246,44 +252,36 @@ export const DeploymentSuccess = ({
                   variant="outline"
                   size="sm"
                   onClick={handleShareWebsite}
-                  className="h-11 gap-1.5 bg-white px-3.5 sm:h-9"
+                  className="h-10 gap-1.5 px-3.5 sm:h-9"
                 >
                   <Share2 className="size-3.5" aria-hidden="true" />
-                  <span>Share Website</span>
+                  <span>Share</span>
                 </Button>
               </div>
             </div>
           ) : (
-            <p className="text-xs leading-relaxed text-amber-900">
-              The hosting platform did not return a valid public website link
-              yet. Check your hosting provider dashboard or try refreshing
-              later.
+            <p className="text-xs leading-relaxed text-amber-900 dark:text-amber-200">
+              The hosting provider did not return a public website URL yet.
+              Check your provider dashboard or refresh this page later.
             </p>
           )}
         </div>
 
-        {/* Concise summary */}
-        <dl
-          className={cn(
-            'mt-5 grid grid-cols-1 gap-4 rounded-xl border border-border/70 bg-background/60 p-4',
-            summaryItems.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
-          )}
-        >
+        {/* Summary grid */}
+        <dl className="mt-5 grid grid-cols-2 gap-4 rounded-xl border border-border/70 bg-background/60 p-4 sm:grid-cols-4">
           {summaryItems.map((item) => (
             <div key={item.label} className="min-w-0">
               <dt className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                 {item.label}
               </dt>
-              <dd
-                className="mt-0.5 break-words text-sm font-medium text-foreground"
-              >
+              <dd className="mt-0.5 break-words text-sm font-medium text-foreground">
                 {item.value}
               </dd>
             </div>
           ))}
         </dl>
 
-        {/* Expandable technical deployment details */}
+        {/* Expandable technical details */}
         <div className="mt-5 border-t border-border/70 pt-3">
           <button
             type="button"
@@ -314,9 +312,8 @@ export const DeploymentSuccess = ({
                     className={
                       item.mono
                         ? 'mt-0.5 break-all font-mono text-foreground'
-                          : 'mt-0.5 break-words font-medium text-foreground'
+                        : 'mt-0.5 break-words font-medium text-foreground'
                     }
-                    title={item.value !== '—' ? item.value : undefined}
                   >
                     {item.value}
                   </dd>
@@ -331,26 +328,20 @@ export const DeploymentSuccess = ({
         <DeploymentLogs
           logs={logsState.logs || []}
           lastSequence={logsState.lastSequence || 0}
-          logsAvailable={logsState.logsAvailable}
-          logsNote={logsState.logsNote}
           isFetching={logsState.isFetching}
+          isLoading={logsState.isLoading}
           error={logsState.error}
           projectName={projectName}
-          deployId={deployment?.deployId || null}
+          deployId={deployment?.deploymentId || null}
           defaultExpanded={false}
         />
       ) : null}
 
-      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <Button
-          variant="outline"
-          size="lg"
-          asChild
-          className="h-10 gap-1.5"
-        >
-          <Link to="/dashboard">
+      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <Button variant="outline" size="lg" asChild className="h-10 gap-1.5">
+          <Link to="/deployments">
             <LayoutDashboard className="size-4" aria-hidden="true" />
-            <span>Back to Dashboard</span>
+            <span>Deployment History</span>
           </Link>
         </Button>
 

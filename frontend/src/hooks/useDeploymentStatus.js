@@ -1,20 +1,18 @@
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from '@/hooks/useAuth'
 import {
-  getCloudflareDeploymentStatus,
-  getRenderDeploymentStatus,
+  getDeploymentById,
+  isValidDeploymentId,
   normalizeDeploymentStatus,
 } from '@/services/deployment.service'
 
-const DEFAULT_RENDER_POLL_MS = 5000
-const DEFAULT_CLOUDFLARE_POLL_MS = 4000
+const DEFAULT_POLL_MS = 4000
 const MIN_BACKOFF_MS = 5000
 const MAX_BACKOFF_MS = 60000
 
-const getNextPollInterval = (query, provider) => {
+const getNextPollInterval = (query) => {
   const error = query.state.error
   if (error) {
-    // Stop polling automatically on terminal client/auth/not-found errors
     if (
       error.status === 400 ||
       error.status === 401 ||
@@ -24,7 +22,6 @@ const getNextPollInterval = (query, provider) => {
       return false
     }
 
-    // Respect server Retry-After header when rate limited
     if (error.status === 429 && typeof error.retryAfterSeconds === 'number') {
       return Math.min(
         MAX_BACKOFF_MS,
@@ -32,15 +29,12 @@ const getNextPollInterval = (query, provider) => {
       )
     }
 
-    // Slow down polling during temporary errors instead of hammering the backend
     return 12000
   }
 
   const data = query.state.data
   if (!data) {
-    return provider === 'render'
-      ? DEFAULT_RENDER_POLL_MS
-      : DEFAULT_CLOUDFLARE_POLL_MS
+    return DEFAULT_POLL_MS
   }
 
   const normalized = normalizeDeploymentStatus(data.status)
@@ -48,53 +42,29 @@ const getNextPollInterval = (query, provider) => {
     return false
   }
 
-  return provider === 'render'
-    ? DEFAULT_RENDER_POLL_MS
-    : DEFAULT_CLOUDFLARE_POLL_MS
+  return DEFAULT_POLL_MS
 }
 
 /**
- * Monitors an active Render or Cloudflare Pages deployment via TanStack Query.
- * - Query key scoped by authenticated user, project, provider, targetId, and deployId.
- * - Automatically stops on terminal status, unmount, or logout.
- * - Pauses polling in background tabs and respects Retry-After backoff.
+ * Monitors an async BullMQ deployment via GET /api/deployments/:deploymentId.
+ * - Query key scoped by authenticated userId and deploymentId.
+ * - Stops polling automatically on terminal states (live, failed, cancelled),
+ *   unmount, logout, or 4xx client errors.
  * - Never triggers a new deployment submission.
  */
-export const useDeploymentStatus = ({
-  projectId,
-  provider,
-  targetId,
-  deployId,
-  enabled = true,
-}) => {
+export const useDeploymentStatus = ({ deploymentId, enabled = true }) => {
   const { user, isAuthenticated } = useAuth()
   const userId = user?.id ?? null
 
   const canPoll = Boolean(
-    enabled &&
-      isAuthenticated &&
-      userId &&
-      projectId &&
-      (provider === 'render' || provider === 'cloudflare') &&
-      targetId &&
-      deployId
+    enabled && isAuthenticated && userId && isValidDeploymentId(deploymentId)
   )
 
   return useQuery({
-    queryKey: [
-      'deployments',
-      userId,
-      projectId ?? null,
-      provider ?? null,
-      targetId ?? null,
-      deployId ?? null,
-    ],
-    queryFn: ({ signal }) =>
-      provider === 'render'
-        ? getRenderDeploymentStatus(targetId, deployId, { signal })
-        : getCloudflareDeploymentStatus(targetId, deployId, { signal }),
+    queryKey: ['deployment', userId, deploymentId ?? null],
+    queryFn: ({ signal }) => getDeploymentById(deploymentId, { signal }),
     enabled: canPoll,
-    refetchInterval: (query) => getNextPollInterval(query, provider),
+    refetchInterval: getNextPollInterval,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: false,

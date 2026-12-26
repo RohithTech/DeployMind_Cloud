@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { motion, useReducedMotion } from 'motion/react'
 import {
@@ -28,10 +28,19 @@ import {
 } from '@/components/ui/dialog'
 import { useAuth } from '@/hooks/useAuth'
 import { useUnsavedChanges } from '@/hooks/useUnsavedChanges'
+import {
+  useStagedOperationStatus,
+  useStagedAnalysisResult,
+  useStagedCreationResult,
+  useSubmitProjectAnalysis,
+  useSubmitRepositoryCreation,
+  useRetryStagedOperation,
+} from '@/hooks/useStagedUploads'
 import { useNotificationStore } from '@/store/notificationStore'
 import {
   analyzeProject,
   buildConfigDiff,
+  cancelStagedProjectUpload,
   getProjects,
   updateProject,
   uploadProject,
@@ -71,6 +80,8 @@ const toEditableBuildConfig = (analysisResult) => {
 
 export const NewProject = ({ onContinueToDeploy }) => {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const resumeUploadId = searchParams.get('uploadId')
   const queryClient = useQueryClient()
   const { user } = useAuth()
   const prefersReducedMotion = useReducedMotion()
@@ -79,6 +90,7 @@ export const NewProject = ({ onContinueToDeploy }) => {
   const requestIdRef = useRef(0)
   const createInFlightRef = useRef(false)
   const allowNavigationRef = useRef(false)
+  const syncingUploadIdRef = useRef(null)
 
   // Kept strictly in React memory — never written to storage or URL params
   const [selectedFile, setSelectedFile] = useState(null)
@@ -88,6 +100,119 @@ export const NewProject = ({ onContinueToDeploy }) => {
   const [analysisResult, setAnalysisResult] = useState(null)
   const [analysisError, setAnalysisError] = useState(null)
   const [uploadPercent, setUploadPercent] = useState(null)
+  const [stagedUploadId, setStagedUploadId] = useState(resumeUploadId || null)
+  const [stagedUploadExpiresAt, setStagedUploadExpiresAt] = useState(null)
+  const [repoAccepted, setRepoAccepted] = useState(false)
+
+  const submitAnalysisMutation = useSubmitProjectAnalysis()
+  const submitRepoMutation = useSubmitRepositoryCreation()
+  const retryMutation = useRetryStagedOperation()
+  const statusQuery = useStagedOperationStatus(stagedUploadId)
+  const polledStatus = statusQuery.data?.status || null
+  const analysisResultQuery = useStagedAnalysisResult(
+    stagedUploadId,
+    Boolean(stagedUploadId && polledStatus === 'ready')
+  )
+  const creationResultQuery = useStagedCreationResult(
+    stagedUploadId,
+    Boolean(stagedUploadId && polledStatus === 'consumed')
+  )
+
+  useEffect(() => {
+    if (!stagedUploadId || !polledStatus) return
+
+    if (['uploaded', 'analysis_queued', 'analyzing'].includes(polledStatus)) {
+      setCurrentStep(1)
+      setAnalysisStatus('analyzing')
+      return
+    }
+
+    if (polledStatus === 'ready' && analysisResultQuery.data) {
+      const data = analysisResultQuery.data
+      const defaults = toEditableBuildConfig(data)
+      setAnalysisResult(data)
+      setDetectedBuildDefaults(defaults)
+      setBuildConfigValues(defaults)
+      if (!hasManualNameEdit && !projectName) {
+        const inferredName =
+          data.configuration?.projectName ||
+          (typeof data.uploadedZipFilename === 'string'
+            ? data.uploadedZipFilename.replace(/\.zip$/i, '')
+            : '')
+        if (inferredName) {
+          setProjectName(inferredName)
+        }
+      }
+      setAnalysisStatus('success')
+      setCurrentStep((prev) => (prev === 0 ? 1 : prev))
+      return
+    }
+
+    if (['analysis_failed', 'failed', 'expired', 'cancelled'].includes(polledStatus)) {
+      setAnalysisStatus('error')
+      setAnalysisError({
+        message: statusQuery.data?.lastError || `Operation ${polledStatus}.`,
+        status: polledStatus,
+        retryEligible: Boolean(statusQuery.data?.retryEligible),
+      })
+      return
+    }
+
+    if (['repository_queued', 'consuming'].includes(polledStatus)) {
+      setCurrentStep(2)
+      setRepoAccepted(true)
+      setCreateStatus('creating')
+      setCreateStage('creating')
+      return
+    }
+
+    if (
+      currentStep === 2 &&
+      ['retryable_failed', 'failed', 'expired', 'cancelled'].includes(polledStatus)
+    ) {
+      setRepoAccepted(false)
+      setCreateStatus('error')
+      setUploadError({
+        message: statusQuery.data?.lastError || `Project creation ${polledStatus}.`,
+        status: polledStatus,
+        retryEligible: Boolean(statusQuery.data?.retryEligible),
+      })
+      return
+    }
+
+    if (polledStatus === 'consumed' && creationResultQuery.data) {
+      const resData = creationResultQuery.data
+      queryClient.invalidateQueries({ queryKey: ['projects'] })
+      queryClient.invalidateQueries({ queryKey: ['staged-operations', user?.id] })
+      setCreatedProject({
+        projectId: resData.projectId,
+        name:
+          resData.configuration?.projectName ||
+          projectName ||
+          'Project',
+        detectedFramework: resData.detectedFramework || null,
+        visibility: resData.configuration?.visibility || 'private',
+        repositoryId: resData.result?.repositoryId || null,
+        repositoryUrl: resData.result?.repositoryUrl || null,
+        defaultBranch: resData.configuration?.defaultBranch || 'main',
+        commitSha: resData.commitSha || null,
+        latestVersionNumber: 1,
+      })
+      setCurrentStep(2)
+      setRepoAccepted(true)
+      setCreateStatus('success')
+      setCreateUploadPercent(100)
+    }
+  }, [
+    stagedUploadId,
+    polledStatus,
+    currentStep,
+    statusQuery.data,
+    analysisResultQuery.data,
+    creationResultQuery.data,
+    queryClient,
+    user?.id,
+  ])
 
   // Step 3 (Project Settings & Creation) state — kept strictly in memory
   const [projectName, setProjectName] = useState('')
@@ -149,6 +274,8 @@ export const NewProject = ({ onContinueToDeploy }) => {
     setAnalysisResult(null)
     setAnalysisError(null)
     setUploadPercent(null)
+    setStagedUploadId(null)
+    setStagedUploadExpiresAt(null)
     setCurrentStep(0)
     const emptyCfg = toEditableBuildConfig(null)
     setBuildConfigValues(emptyCfg)
@@ -159,26 +286,62 @@ export const NewProject = ({ onContinueToDeploy }) => {
   const isBuildConfigModified =
     buildConfigDiff(buildConfigValues, detectedBuildDefaults) !== null
 
-  const isFullySaved = createStatus === 'success' && !configSaveError
+  const isFullySaved =
+    (createStatus === 'success' && !configSaveError) ||
+    polledStatus === 'consumed'
 
-  const hasUnsavedWork =
-    !isFullySaved &&
-    Boolean(
-      selectedFile ||
+  const hasUnsavedConfigEdits = Boolean(
+    configSaveError ||
+      description.trim() ||
+      hasManualNameEdit ||
+      visibility !== 'private' ||
+      isBuildConfigModified
+  )
+
+  const isDurablyAcceptedBackgroundOp = Boolean(
+    stagedUploadId &&
+      [
+        'uploaded',
+        'analysis_queued',
+        'analyzing',
+        'repository_queued',
+        'consuming',
+      ].includes(polledStatus || (analysisStatus === 'analyzing' ? 'analysis_queued' : ''))
+  )
+
+  const isPreAcceptanceLocalWork = Boolean(
+    !stagedUploadId &&
+      (selectedFile ||
         analysisResult ||
         analysisStatus === 'analyzing' ||
         createStatus === 'creating' ||
-        configSaveError ||
-        uploadError ||
-        description.trim() ||
-        hasManualNameEdit ||
-        visibility !== 'private' ||
-        isBuildConfigModified
-    )
+        uploadError)
+  )
+
+  const hasUnsavedWork =
+    !isFullySaved &&
+    (isPreAcceptanceLocalWork ||
+      (hasUnsavedConfigEdits && !isDurablyAcceptedBackgroundOp))
+
+  const allowInternalUploadIdSync = useCallback(
+    ({ currentLocation, nextLocation }) => {
+      if (currentLocation.pathname !== nextLocation.pathname) return false
+      const nextParams = new URLSearchParams(nextLocation.search)
+      const nextUploadId = nextParams.get('uploadId')
+      if (!nextUploadId) return false
+      if (syncingUploadIdRef.current && nextUploadId === syncingUploadIdRef.current) {
+        syncingUploadIdRef.current = null
+        return true
+      }
+      return Boolean(stagedUploadId && nextUploadId === stagedUploadId)
+    },
+    [stagedUploadId]
+  )
 
   const { isBlocked, stayHere, leavePage } = useUnsavedChanges({
     isDirty: hasUnsavedWork,
     allowNavigationRef,
+    shouldBypass: allowInternalUploadIdSync,
   })
 
   const handleConfirmLeave = () => {
@@ -188,6 +351,9 @@ export const NewProject = ({ onContinueToDeploy }) => {
 
   const handleFileSelect = (file) => {
     // Selecting a different ZIP clears prior analysis & config state and resets stepper
+    if (stagedUploadId) {
+      cancelStagedProjectUpload(stagedUploadId)
+    }
     resetAnalysisState()
     setSelectedFile(file)
     setFileError(null)
@@ -201,6 +367,9 @@ export const NewProject = ({ onContinueToDeploy }) => {
   }
 
   const handleRemoveFile = () => {
+    if (stagedUploadId) {
+      cancelStagedProjectUpload(stagedUploadId)
+    }
     resetAnalysisState()
     setSelectedFile(null)
     setFileError(null)
@@ -256,31 +425,31 @@ export const NewProject = ({ onContinueToDeploy }) => {
     resetCreationState()
 
     try {
-      const result = await analyzeProject(fileToAnalyze, {
-        signal: controller.signal,
-        onUploadProgress: (progressEvent) => {
+      const accepted = await submitAnalysisMutation.mutateAsync({
+        file: fileToAnalyze,
+        onUploadProgress: (pct) => {
           if (requestIdRef.current !== currentRequestId) return
-          if (
-            typeof progressEvent?.total === 'number' &&
-            progressEvent.total > 0
-          ) {
-            const pct = Math.min(
-              100,
-              Math.round((progressEvent.loaded * 100) / progressEvent.total)
-            )
-            setUploadPercent(pct)
-          } else {
-            setUploadPercent(null)
-          }
+          setUploadPercent(pct)
         },
       })
 
       if (requestIdRef.current !== currentRequestId) return
 
       abortControllerRef.current = null
-      const defaults = toEditableBuildConfig(result)
+      if (accepted?.uploadId) {
+        syncingUploadIdRef.current = accepted.uploadId
+        setUploadPercent(100)
+        setStagedUploadId(accepted.uploadId)
+        setSearchParams({ uploadId: accepted.uploadId }, { replace: true })
+        setAnalysisStatus('analyzing')
+        setCurrentStep(1)
+        return
+      }
+      const defaults = toEditableBuildConfig(accepted)
       setUploadPercent(100)
-      setAnalysisResult(result)
+      setAnalysisResult(accepted)
+      setStagedUploadId(accepted.uploadId || null)
+      setStagedUploadExpiresAt(accepted.expiresAt || null)
       setDetectedBuildDefaults(defaults)
       setBuildConfigValues(defaults)
       setAnalysisStatus('success')
@@ -316,7 +485,7 @@ export const NewProject = ({ onContinueToDeploy }) => {
   }
 
   const handleContinueToConfiguration = () => {
-    if (!selectedFile || !analysisResult) return
+    if (!analysisResult || (!selectedFile && !stagedUploadId)) return
     setUploadError(null)
     setReconciliationNote(null)
     setConfigErrors({})
@@ -357,7 +526,23 @@ export const NewProject = ({ onContinueToDeploy }) => {
     const nextConfigErrors = {}
     const nextBuildErrors = {}
 
-    if (!selectedFile) {
+    if (
+      stagedUploadId &&
+      stagedUploadExpiresAt &&
+      Date.parse(stagedUploadExpiresAt) <= Date.now()
+    ) {
+      setUploadError({
+        code: 'STAGED_UPLOAD_EXPIRED',
+        message:
+          'Your temporary project files have expired. Please select your ZIP file again to continue.',
+      })
+      return {
+        valid: false,
+        reason: 'Your temporary project files have expired.',
+      }
+    }
+
+    if (!selectedFile && !stagedUploadId) {
       return { valid: false, reason: 'Original ZIP file is no longer selected.' }
     }
 
@@ -423,25 +608,50 @@ export const NewProject = ({ onContinueToDeploy }) => {
 
     const validation = validateConfigurationBeforeUpload()
     if (!validation.valid) {
+      if (validation.reason) {
+        setUploadError({
+          code: 'VALIDATION_FAILED',
+          message: validation.reason,
+        })
+      }
       return
     }
 
     createInFlightRef.current = true
     setCreateStatus('creating')
-    setCreateStage('uploading')
-    setCreateUploadPercent(0)
+    setCreateStage(stagedUploadId ? 'creating' : 'uploading')
+    setCreateUploadPercent(stagedUploadId ? null : 0)
     setUploadError(null)
     setReconciliationNote(null)
     setConfigSaveError(null)
     setPendingPatchDiff(null)
 
     try {
+      if (stagedUploadId) {
+        await submitRepoMutation.mutateAsync({
+          uploadId: stagedUploadId,
+          config: {
+            projectName: validation.cleaned.name,
+            visibility: validation.cleaned.visibility,
+            description: validation.cleaned.description,
+            publicRepoAcknowledged: publicAcknowledged,
+            ...(validation.cleaned.buildConfig || {}),
+          },
+        })
+        setRepoAccepted(true)
+        setCreateStatus('creating')
+        setCreateStage('creating')
+        setCreateUploadPercent(100)
+        return
+      }
+
       const uploaded = await uploadProject(
         {
-          file: selectedFile,
+          ...(stagedUploadId ? { uploadId: stagedUploadId } : { file: selectedFile }),
           name: validation.cleaned.name,
           visibility: validation.cleaned.visibility,
           description: validation.cleaned.description,
+          buildConfig: validation.cleaned.buildConfig,
           ...(retryOptions?.projectId ? { projectId: retryOptions.projectId } : {}),
           ...(retryOptions?.retryToken
             ? { retryToken: retryOptions.retryToken }
@@ -502,6 +712,8 @@ export const NewProject = ({ onContinueToDeploy }) => {
       setCreatedProject(finalProject)
       setCreateStatus('success')
       setCreateStage('creating')
+      setStagedUploadId(null)
+      setStagedUploadExpiresAt(null)
       invalidateUserProjectQueries()
 
       if (finalProject?.id && user?.id) {
@@ -599,6 +811,9 @@ export const NewProject = ({ onContinueToDeploy }) => {
 
   const handleCancelClick = () => {
     // When unsaved work exists, useUnsavedChanges shows the single unified dialog
+    if (stagedUploadId) {
+      cancelStagedProjectUpload(stagedUploadId)
+    }
     navigate('/projects')
   }
 
@@ -692,6 +907,21 @@ export const NewProject = ({ onContinueToDeploy }) => {
             projectName={projectName}
             uploadPercent={createUploadPercent}
             stage={createStage}
+            technology={
+              analysisResult?.framework ||
+              analysisResult?.detectedFramework ||
+              null
+            }
+            isAccepted={Boolean(
+              repoAccepted ||
+                (stagedUploadId &&
+                  ['repository_queued', 'consuming', 'consumed'].includes(polledStatus))
+            )}
+            processingStatus={polledStatus}
+            processingStage={statusQuery.data?.processingStage || null}
+            processingProgress={statusQuery.data?.progress ?? 0}
+            operationId={stagedUploadId}
+            onGoToDashboard={() => navigate('/dashboard')}
           />
         ) : createStatus === 'success' && createdProject ? (
           <ProjectCreatedSuccess
@@ -755,6 +985,16 @@ export const NewProject = ({ onContinueToDeploy }) => {
             reconciliationNote={reconciliationNote}
             onBackToAnalysis={handleBackToAnalysis}
             onCreateProject={() => executeProjectCreation()}
+            onSelectZipAgain={() => {
+              if (stagedUploadId) {
+                cancelStagedProjectUpload(stagedUploadId)
+              }
+              setStagedUploadId(null)
+              setStagedUploadExpiresAt(null)
+              setSelectedFile(null)
+              setUploadError(null)
+              resetAnalysisState()
+            }}
             onRetryPreservedUpload={
               uploadError?.repositoryPreserved && uploadError?.retryToken
                 ? () =>
@@ -774,7 +1014,13 @@ export const NewProject = ({ onContinueToDeploy }) => {
           <AnalysisProgress
             file={selectedFile}
             uploadPercent={uploadPercent}
+            isAccepted={Boolean(stagedUploadId)}
+            processingStatus={polledStatus}
+            processingStage={statusQuery.data?.processingStage || null}
+            processingProgress={statusQuery.data?.progress ?? 0}
+            queueState={statusQuery.data?.queueState || null}
             onCancel={handleCancelAnalysis}
+            onGoToDashboard={() => navigate('/dashboard')}
           />
         ) : analysisStatus === 'success' && analysisResult ? (
           <AnalysisResult

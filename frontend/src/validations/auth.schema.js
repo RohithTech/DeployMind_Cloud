@@ -287,3 +287,23 @@ export const resetPasswordSchema = z
     path: ['confirmPassword'],
     message: 'Passwords do not match.',
   })
+
+/**
+ * First-time password creation schema for Google-only accounts (no current password).
+ */
+export const createPasswordSchema = z
+  .object({
+    newPassword: strongPasswordSchema,
+    confirmPassword: z.string().min(1, 'Please confirm your new password.'),
+  })
+  .refine((data) => data.newPassword === data.confirmPassword, {
+    path: ['confirmPassword'],
+    message: 'Passwords do not match.',
+  })
+
+/**
+ * Password confirmation schema for connecting or disconnecting Google.
+ */
+export const confirmCurrentPasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Current password is required.'),
+})

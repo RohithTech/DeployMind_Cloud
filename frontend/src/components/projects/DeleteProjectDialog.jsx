@@ -363,9 +363,17 @@ const DeleteProjectDialogContent = ({
                 Remove from DeployMind only
               </span>
               <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-                Keep your GitHub repository and hosted websites. This cannot be
-                undone within DeployMind.
+                Remove this project and its version history. Your GitHub
+                repository and hosted websites will remain available.
               </span>
+              {Number.isInteger(project?.latestVersionNumber) &&
+              project.latestVersionNumber > 0 ? (
+                <span className="mt-1 block text-[11px] font-medium text-foreground/80">
+                  {project.latestVersionNumber} saved version
+                  {project.latestVersionNumber === 1 ? '' : 's'} will also be
+                  removed.
+                </span>
+              ) : null}
             </span>
           </label>
 
@@ -393,8 +401,8 @@ const DeleteProjectDialogContent = ({
                 Delete everywhere
               </span>
               <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-                Permanently delete the linked GitHub repository and hosted
-                websites.
+                Permanently delete this project, its version history, linked
+                GitHub repository and hosted websites.
               </span>
             </span>
           </label>

@@ -205,11 +205,11 @@ const providersSchema = new mongoose.Schema(
     {
         render: {
             type: renderProviderSchema,
-            default: null
+            default: () => ({})
         },
         cloudflare: {
             type: cloudflareProviderSchema,
-            default: null
+            default: () => ({})
         }
     },
     { _id: false }
@@ -364,7 +364,7 @@ const projectSchema = new mongoose.Schema(
         },
         github: {
             type: githubInfoSchema,
-            default: null
+            default: () => ({})
         },
         providers: {
             type: providersSchema,

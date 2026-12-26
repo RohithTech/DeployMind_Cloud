@@ -1,6 +1,7 @@
-import { ChevronDown, Search, X } from 'lucide-react'
+import { ChevronDown, LayoutGrid, List, Search, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { cn } from '@/lib/utils'
 import {
   FRAMEWORK_FILTER_GROUPS,
   PROJECT_LIFECYCLE_STATUS_OPTIONS,
@@ -24,6 +25,8 @@ export const ProjectFilters = ({
   isLoading,
   hasActiveFilters,
   onClearFilters,
+  viewMode = 'table',
+  onViewModeChange,
 }) => {
   const countLabel = isLoading
     ? 'Loading projects...'
@@ -145,19 +148,62 @@ export const ProjectFilters = ({
 
       {/* Meta strip */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 text-xs text-muted-foreground">
-        <span className="tabular-nums">{countLabel}</span>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="tabular-nums">{countLabel}</span>
 
-        {hasActiveFilters ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={onClearFilters}
-            className="h-7 gap-1 px-2 text-xs text-primary hover:bg-accent hover:text-primary-hover"
+          {hasActiveFilters ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={onClearFilters}
+              className="h-7 gap-1 px-2 text-xs text-primary hover:bg-accent hover:text-primary-hover"
+            >
+              <X className="size-3" aria-hidden="true" />
+              <span>Reset filters</span>
+            </Button>
+          ) : null}
+        </div>
+
+        {typeof onViewModeChange === 'function' ? (
+          <div
+            role="group"
+            aria-label="Projects layout view"
+            className="hidden items-center gap-0.5 rounded-lg border border-border bg-background/60 p-0.5 xl:inline-flex"
           >
-            <X className="size-3" aria-hidden="true" />
-            <span>Reset filters</span>
-          </Button>
+            <button
+              type="button"
+              onClick={() => onViewModeChange('table')}
+              aria-pressed={viewMode === 'table'}
+              aria-label="Table view"
+              title="Table view"
+              className={cn(
+                'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                viewMode === 'table'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <List className="size-3.5" aria-hidden="true" />
+              <span>Table</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onViewModeChange('grid')}
+              aria-pressed={viewMode === 'grid'}
+              aria-label="Grid view"
+              title="Grid view"
+              className={cn(
+                'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                viewMode === 'grid'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <LayoutGrid className="size-3.5" aria-hidden="true" />
+              <span>Grid</span>
+            </button>
+          </div>
         ) : null}
       </div>
     </section>

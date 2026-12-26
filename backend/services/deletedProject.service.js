@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 
 import { DeletedProject } from "../models/deletedProject.model.js";
 import { Project } from "../models/project.model.js";
+import { ProjectVersion } from "../models/projectVersion.model.js";
 import { ValidationError } from "../utils/fileValidator.js";
 
 const toObjectIdIfValid = (id) => {
@@ -90,6 +91,7 @@ export const createDeletedProjectSnapshot = ({
     cleanupResults = {},
     cleanupStatus = "completed",
     lastCleanupError = null,
+    versionSummary = null,
     deletedAt = new Date()
 }) => {
     if (!project || !project._id) {
@@ -144,7 +146,8 @@ export const createDeletedProjectSnapshot = ({
         lastCleanupError:
             typeof lastCleanupError === "string" && lastCleanupError.trim()
                 ? lastCleanupError.trim().slice(0, 500)
-                : null
+                : null,
+        versionSummary: versionSummary || null
     };
 };
 
@@ -172,6 +175,7 @@ export const archiveDeletedProject = async ({
     operationId = null,
     deletedAt = new Date(),
     ProjectModel = Project,
+    ProjectVersionModel = ProjectVersion,
     DeletedProjectModel = DeletedProject,
     connection = mongoose.connection
 }) => {
@@ -194,6 +198,7 @@ export const archiveDeletedProject = async ({
 
     let archivedRecord = null;
     let deletedCount = 0;
+    let versionHistoryDeletedCount = 0;
 
     try {
         await session.withTransaction(async () => {
@@ -232,6 +237,56 @@ export const archiveDeletedProject = async ({
                 );
             }
 
+            // Retrieve matching project_versions parent document(s) inside the same transaction
+            const versionDocs = await ProjectVersionModel.find(
+                { projectId: targetProjectId },
+                {
+                    _id: 1,
+                    projectId: 1,
+                    userId: 1,
+                    totalVersions: 1,
+                    latestVersionNumber: 1,
+                    versions: { $slice: -1 }
+                }
+            )
+                .session(session)
+                .lean();
+
+            // Safety check: stop on unexpected duplicate parent documents or ownership mismatch
+            let versionSummary = null;
+            let versionDocToDelete = null;
+            if (Array.isArray(versionDocs) && versionDocs.length > 0) {
+                if (versionDocs.length > 1) {
+                    throw new ValidationError(
+                        "Multiple version history documents found for this project. Aborting deletion to prevent ambiguous cleanup.",
+                        409,
+                        "AMBIGUOUS_VERSION_HISTORY"
+                    );
+                }
+                const vDoc = versionDocs[0];
+                if (role !== "admin" && String(vDoc.userId) !== String(project.userId)) {
+                    throw new ValidationError(
+                        "Version history ownership mismatch. Aborting deletion.",
+                        403,
+                        "VERSION_HISTORY_OWNERSHIP_MISMATCH"
+                    );
+                }
+                const lastEntry = Array.isArray(vDoc.versions) && vDoc.versions.length > 0
+                    ? vDoc.versions[vDoc.versions.length - 1]
+                    : null;
+                versionSummary = {
+                    totalVersions: Number.isInteger(vDoc.totalVersions)
+                        ? vDoc.totalVersions
+                        : (vDoc.latestVersionNumber || 0),
+                    latestVersionNumber: Number.isInteger(vDoc.latestVersionNumber)
+                        ? vDoc.latestVersionNumber
+                        : 0,
+                    latestVersionCreatedAt: lastEntry?.createdAt ?? null,
+                    versionHistoryRemovedAt: deletedAt instanceof Date ? deletedAt : new Date(deletedAt)
+                };
+                versionDocToDelete = vDoc;
+            }
+
             const snapshot = createDeletedProjectSnapshot({
                 project,
                 deletedBy: userId,
@@ -239,6 +294,7 @@ export const archiveDeletedProject = async ({
                 cleanupResults,
                 cleanupStatus,
                 lastCleanupError,
+                versionSummary,
                 deletedAt
             });
 
@@ -255,6 +311,26 @@ export const archiveDeletedProject = async ({
                     500,
                     "ARCHIVAL_VERIFICATION_FAILED"
                 );
+            }
+
+            // Cascade delete the complete project_versions parent document (and embedded versions[])
+            if (versionDocToDelete) {
+                const versionDeleteResult = await ProjectVersionModel.deleteOne(
+                    {
+                        _id: versionDocToDelete._id,
+                        projectId: targetProjectId,
+                        ...(role === "admin" ? {} : { userId: toObjectIdIfValid(project.userId) })
+                    },
+                    { session }
+                );
+                versionHistoryDeletedCount = versionDeleteResult ? versionDeleteResult.deletedCount : 0;
+                if (versionHistoryDeletedCount !== 1) {
+                    throw new ValidationError(
+                        "Expected exactly one version history document to be removed during project deletion.",
+                        409,
+                        "VERSION_HISTORY_DELETE_MISMATCH"
+                    );
+                }
             }
 
             const deleteFilter = role === "admin"
@@ -281,6 +357,7 @@ export const archiveDeletedProject = async ({
             archived: true,
             alreadyArchived: deletedCount === 0,
             deletedCount,
+            versionHistoryDeletedCount,
             record: archivedRecord
         };
     } catch (error) {

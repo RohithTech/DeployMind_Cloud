@@ -23,11 +23,11 @@ export const Settings = () => {
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5 pb-4 sm:space-y-6">
       <header>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-[28px]">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
           Settings
         </h1>
-        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-          Manage your profile and account security.
+        <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">
+          Manage your profile, appearance, security, and active sessions.
         </p>
       </header>
 

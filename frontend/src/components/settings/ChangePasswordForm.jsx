@@ -107,8 +107,8 @@ export const ChangePasswordForm = () => {
 
   return (
     <article className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
-      <header className="flex items-start gap-3 border-b border-border bg-gradient-to-r from-violet-50 via-violet-50/70 to-white px-4 py-4 sm:px-6 sm:py-5">
-        <span className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-violet-100 bg-white text-primary shadow-sm">
+      <header className="flex items-start gap-3 border-b border-border bg-gradient-to-r from-accent via-card to-card px-4 py-4 sm:px-6 sm:py-5">
+        <span className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-primary/20 bg-card text-primary shadow-xs">
           <ShieldCheck className="size-5" aria-hidden="true" />
         </span>
         <div className="min-w-0">
@@ -251,7 +251,7 @@ export const ChangePasswordForm = () => {
           )}
         </div>
 
-        <div className="flex items-start gap-2.5 rounded-lg border border-violet-100 bg-accent/70 px-3.5 py-3 text-sm leading-relaxed text-foreground">
+        <div className="flex items-start gap-2.5 rounded-lg border border-primary/20 bg-accent/60 px-3.5 py-3 text-sm leading-relaxed text-foreground">
           <ShieldCheck
             className="mt-0.5 size-4 shrink-0 text-primary"
             aria-hidden="true"
@@ -268,7 +268,7 @@ export const ChangePasswordForm = () => {
             variant="outline"
             disabled={isSubmitting}
             onClick={handleCancel}
-            className="min-h-11 bg-white sm:min-w-28"
+            className="min-h-11 sm:min-w-28"
           >
             Cancel
           </Button>

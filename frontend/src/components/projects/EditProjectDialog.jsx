@@ -317,7 +317,7 @@ const EditProjectFormContent = ({
           </div>
 
           {hasLinkedRepo ? (
-            <div className="flex items-start gap-2 rounded-lg border border-violet-100 bg-accent/60 px-3 py-2.5 text-xs leading-relaxed text-foreground">
+            <div className="flex items-start gap-2 rounded-lg border border-primary/20 bg-accent/60 px-3 py-2.5 text-xs leading-relaxed text-foreground">
               <Info
                 className="mt-0.5 size-3.5 shrink-0 text-primary"
                 aria-hidden="true"

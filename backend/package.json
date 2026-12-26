@@ -6,7 +6,15 @@
   "scripts": {
     "test": "node --test tests/*.test.js",
     "start": "node server.js",
-    "dev": "nodemon server.js"
+    "dev": "nodemon server.js",
+    "worker:test": "node workers/test.worker.js",
+    "worker:analysis": "node workers/analysis.worker.js",
+    "worker:analysis:dev": "nodemon workers/analysis.worker.js",
+    "worker:deployment": "node workers/deployment.worker.js",
+    "worker:deployment:dev": "nodemon workers/deployment.worker.js",
+    "queue:test": "node scripts/verifyQueue.js",
+    "queue:status": "node scripts/queueStatus.js",
+    "db:init": "node scripts/initCollections.js"
   },
   "keywords": [],
   "author": "",
@@ -15,13 +23,15 @@
   "dependencies": {
     "@google/genai": "^3.9.0",
     "bcrypt": "^6.0.0",
-    "bullmq": "^6.7.16",
+    "bullmq": "^6.9.1",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
+    "google-auth-library": "^10.9.1",
     "groq-sdk": "^1.6.0",
+    "ioredis": "^6.2.0",
     "jsonwebtoken": "^9.0.3",
     "mongodb": "3.7",
     "mongoose": "^9.13.6",

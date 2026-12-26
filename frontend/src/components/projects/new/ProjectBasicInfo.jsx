@@ -96,7 +96,7 @@ export const ProjectBasicInfo = ({
                   'relative flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-all',
                   isSelected
                     ? 'border-primary bg-accent/60 ring-1 ring-primary/20'
-                    : 'border-border bg-card hover:border-violet-200 hover:bg-background/60',
+                    : 'border-border bg-card hover:border-primary/25 hover:bg-background/60',
                   disabled && 'cursor-not-allowed opacity-60'
                 )}
               >

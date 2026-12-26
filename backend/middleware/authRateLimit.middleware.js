@@ -86,6 +86,16 @@ export const createAuthRateLimiters = (overrides = {}) => {
             windowMs: overrides.resetPasswordWindowMs || windowMs,
             max: overrides.resetPasswordMax || 10,
             message: "Too many password reset attempts. Please try again later."
+        }),
+        googleOAuthStartRateLimiter: createLimiter({
+            windowMs: overrides.googleOAuthStartWindowMs || windowMs,
+            max: overrides.googleOAuthStartMax || 20,
+            message: "Too many Google sign-in attempts. Please try again later."
+        }),
+        googleOAuthCallbackRateLimiter: createLimiter({
+            windowMs: overrides.googleOAuthCallbackWindowMs || windowMs,
+            max: overrides.googleOAuthCallbackMax || 30,
+            message: "Too many Google sign-in callback requests. Please try again later."
         })
     };
 };
@@ -100,3 +110,5 @@ export const forgotPasswordRateLimiter = defaultLimiters.forgotPasswordRateLimit
 export const resendOtpRateLimiter = defaultLimiters.resendOtpRateLimiter;
 export const verifyOtpRateLimiter = defaultLimiters.verifyOtpRateLimiter;
 export const resetPasswordRateLimiter = defaultLimiters.resetPasswordRateLimiter;
+export const googleOAuthStartRateLimiter = defaultLimiters.googleOAuthStartRateLimiter;
+export const googleOAuthCallbackRateLimiter = defaultLimiters.googleOAuthCallbackRateLimiter;

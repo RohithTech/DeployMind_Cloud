@@ -195,7 +195,7 @@ export const RestoreVersionDialog = ({
           <div
             role="status"
             aria-live="polite"
-            className="flex items-center gap-3 rounded-xl border border-violet-200/80 bg-accent/40 p-4"
+            className="flex items-center gap-3 rounded-xl border border-primary/25 bg-accent/40 p-4"
           >
             <Loader2
               className="size-5 shrink-0 animate-spin text-primary"
@@ -318,7 +318,7 @@ export const RestoreVersionDialog = ({
                 <dd>
                   <Badge
                     variant="outline"
-                    className="border-violet-200 bg-accent/60 font-mono text-[11px] font-semibold text-primary"
+                    className="border-primary/25 bg-accent/60 font-mono text-[11px] font-semibold text-primary"
                   >
                     v{expectedNextVersion}
                   </Badge>

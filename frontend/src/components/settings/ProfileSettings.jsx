@@ -93,8 +93,8 @@ export const ProfileSettings = () => {
 
   return (
     <article className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
-      <header className="flex flex-wrap items-center gap-4 bg-gradient-to-r from-violet-50 via-violet-50/80 to-indigo-50 px-4 py-5 sm:px-6 sm:py-6">
-        <ProfileAvatar name={name} />
+      <header className="flex flex-wrap items-center gap-4 border-b border-border bg-gradient-to-r from-accent via-card to-card px-4 py-5 sm:px-6 sm:py-6">
+        <ProfileAvatar name={name} avatarUrl={user?.avatarUrl} />
         <div className="min-w-0 flex-1">
           <h2 className="break-words text-lg font-semibold tracking-tight text-foreground sm:text-xl">
             {name || 'Your profile'}
@@ -105,7 +105,7 @@ export const ProfileSettings = () => {
         </div>
         <Badge
           variant="secondary"
-          className="shrink-0 border border-violet-200 bg-white/80 text-violet-800"
+          className="shrink-0 border border-primary/25 bg-accent text-accent-foreground"
         >
           {role}
         </Badge>
@@ -127,7 +127,7 @@ export const ProfileSettings = () => {
               variant="outline"
               disabled={isLoading}
               onClick={loadProfile}
-              className="min-h-10 shrink-0 gap-2 bg-white"
+              className="min-h-10 shrink-0 gap-2"
             >
               <RefreshCw
                 className={`size-3.5 ${isLoading ? 'animate-spin' : ''}`}
@@ -162,7 +162,7 @@ export const ProfileSettings = () => {
               variant="outline"
               disabled={isLoading || !user}
               onClick={() => setIsEditing(true)}
-              className="min-h-11 gap-2 bg-white"
+              className="min-h-11 gap-2"
             >
               <Pencil className="size-4" aria-hidden="true" />
               Edit Profile
@@ -181,7 +181,7 @@ export const ProfileSettings = () => {
           />
         ) : (
           <dl className="grid gap-4 sm:grid-cols-2">
-            <div className="min-w-0 rounded-lg border border-border bg-white p-3.5">
+            <div className="min-w-0 rounded-lg border border-border bg-secondary/40 p-3.5">
               <dt className="text-xs font-medium text-muted-foreground">
                 Full name
               </dt>
@@ -189,7 +189,7 @@ export const ProfileSettings = () => {
                 {name || 'Not available'}
               </dd>
             </div>
-            <div className="min-w-0 rounded-lg border border-border bg-white p-3.5">
+            <div className="min-w-0 rounded-lg border border-border bg-secondary/40 p-3.5">
               <dt className="text-xs font-medium text-muted-foreground">
                 Email address
               </dt>
@@ -197,17 +197,17 @@ export const ProfileSettings = () => {
                 {user?.email || 'Not available'}
               </dd>
             </div>
-            <div className="min-w-0 rounded-lg border border-border bg-white p-3.5">
+            <div className="min-w-0 rounded-lg border border-border bg-secondary/40 p-3.5">
               <dt className="text-xs font-medium text-muted-foreground">Role</dt>
               <dd className="mt-1 text-sm font-medium text-foreground">{role}</dd>
             </div>
-            <div className="min-w-0 rounded-lg border border-border bg-white p-3.5">
+            <div className="min-w-0 rounded-lg border border-border bg-secondary/40 p-3.5">
               <dt className="text-xs font-medium text-muted-foreground">
                 Account status
               </dt>
               <dd className="mt-1 text-sm font-medium text-foreground">{status}</dd>
             </div>
-            <div className="min-w-0 rounded-lg border border-border bg-white p-3.5 sm:col-span-2">
+            <div className="min-w-0 rounded-lg border border-border bg-secondary/40 p-3.5 sm:col-span-2">
               <dt className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
                 <CalendarDays className="size-3.5" aria-hidden="true" />
                 Account created

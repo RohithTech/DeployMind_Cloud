@@ -187,8 +187,8 @@ export const HOSTING_GUIDE_POINTS = [
     text: 'Repository visibility controls who can read your source code on GitHub. It does not make the published website private. A live website link may be publicly accessible even when its source repository is private.',
   },
   {
-    title: 'Progress, logs, and retries',
-    text: 'The deployment screen shows progress and available logs. If a deployment is known to have failed, use Try Again there. If status monitoring is uncertain, check the status before starting another deployment to avoid duplicates.',
+    title: 'Progress, logs, and recovery',
+    text: 'Deployments run asynchronously in the background queue, so you can safely refresh or leave the page and resume tracking from Deployments. If a deployment fails, review the logs and rule-based diagnostics before starting a new deployment. Duplicate active deployments for the same project and provider are blocked automatically.',
   },
 ]
 
@@ -543,8 +543,8 @@ export const HELP_FAQ_ITEMS = [
     id: 'faq-retry-deployment',
     question: 'How do I retry a deployment?',
     answer:
-      'Open the project deployment page and use Try Again after confirming the prior attempt failed. If the status is uncertain, check it first to avoid starting a duplicate.',
-    keywords: 'retry deploy Try Again status',
+      'Review the deployment logs and rule-based error diagnostics on the deployment details page, then return to provider selection to start a new deployment. Active duplicate deployments for the same project and provider are prevented automatically.',
+    keywords: 'retry deploy new deployment status duplicate',
     category: 'Troubleshooting',
   },
   {

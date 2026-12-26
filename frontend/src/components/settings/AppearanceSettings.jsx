@@ -32,7 +32,7 @@ const MiniDashboardPreview = ({ variant }) => {
       >
         {/* Left half: Light preview */}
         <div className="flex h-full w-1/2 bg-[#f8fafc]">
-          <div className="h-full w-6 border-r border-slate-200 bg-[#0f172a]" />
+          <div className="h-full w-6 border-r border-slate-200 bg-white" />
           <div className="flex flex-1 flex-col gap-1.5 p-2">
             <div className="h-2.5 w-full rounded bg-white ring-1 ring-slate-200" />
             <div className="grid flex-1 grid-cols-1 gap-1.5">
@@ -44,13 +44,13 @@ const MiniDashboardPreview = ({ variant }) => {
         {/* Right half: Dark preview */}
         <div className="flex h-full w-1/2 bg-[#09090b]">
           <div className="flex flex-1 flex-col gap-1.5 p-2">
-            <div className="h-2.5 w-full rounded bg-[#18181b] ring-1 ring-[#2a2a30]" />
+            <div className="h-2.5 w-full rounded bg-[#14161b] ring-1 ring-[#272b33]" />
             <div className="grid flex-1 grid-cols-1 gap-1.5">
-              <div className="rounded bg-[#18181b] ring-1 ring-[#2a2a30]" />
-              <div className="rounded bg-[#18181b] ring-1 ring-[#2a2a30]" />
+              <div className="rounded bg-[#14161b] ring-1 ring-[#272b33]" />
+              <div className="rounded bg-[#14161b] ring-1 ring-[#272b33]" />
             </div>
           </div>
-          <div className="h-full w-6 border-l border-[#2a2a30] bg-[#101014]" />
+          <div className="h-full w-6 border-l border-[#272b33] bg-[#0f1014]" />
         </div>
       </div>
     )
@@ -64,7 +64,7 @@ const MiniDashboardPreview = ({ variant }) => {
       className={cn(
         'flex h-24 w-full overflow-hidden rounded-lg border',
         isDark
-          ? 'border-[#2a2a30] bg-[#09090b]'
+          ? 'border-[#272b33] bg-[#09090b]'
           : 'border-slate-200 bg-[#f8fafc]'
       )}
     >
@@ -73,14 +73,34 @@ const MiniDashboardPreview = ({ variant }) => {
         className={cn(
           'flex h-full w-9 shrink-0 flex-col gap-1.5 border-r p-1.5',
           isDark
-            ? 'border-[#2a2a30] bg-[#101014]'
-            : 'border-slate-800 bg-[#0f172a]'
+            ? 'border-[#1f232b] bg-[#0f1014]'
+            : 'border-slate-200 bg-white'
         )}
       >
-        <div className="h-2 w-full rounded bg-[#8b5cf6]" />
-        <div className="h-1.5 w-4/5 rounded bg-white/20" />
-        <div className="h-1.5 w-3/4 rounded bg-white/15" />
-        <div className="h-1.5 w-4/5 rounded bg-white/15" />
+        <div
+          className={cn(
+            'h-2 w-full rounded',
+            isDark ? 'bg-[#3b82f6]/35' : 'bg-[#2563eb]/20'
+          )}
+        />
+        <div
+          className={cn(
+            'h-1.5 w-4/5 rounded',
+            isDark ? 'bg-white/20' : 'bg-slate-300'
+          )}
+        />
+        <div
+          className={cn(
+            'h-1.5 w-3/4 rounded',
+            isDark ? 'bg-white/15' : 'bg-slate-200'
+          )}
+        />
+        <div
+          className={cn(
+            'h-1.5 w-4/5 rounded',
+            isDark ? 'bg-white/15' : 'bg-slate-200'
+          )}
+        />
       </div>
 
       {/* Miniature navbar + content cards */}
@@ -89,7 +109,7 @@ const MiniDashboardPreview = ({ variant }) => {
           className={cn(
             'flex h-3.5 items-center justify-between rounded px-1.5',
             isDark
-              ? 'bg-[#101014] ring-1 ring-[#2a2a30]'
+              ? 'bg-[#0f1014] ring-1 ring-[#272b33]'
               : 'bg-white ring-1 ring-slate-200'
           )}
         >
@@ -99,7 +119,12 @@ const MiniDashboardPreview = ({ variant }) => {
               isDark ? 'bg-zinc-600' : 'bg-slate-300'
             )}
           />
-          <div className="size-1.5 rounded-full bg-[#8b5cf6]" />
+          <div
+            className={cn(
+              'size-1.5 rounded-full',
+              isDark ? 'bg-[#3b82f6]' : 'bg-[#2563eb]'
+            )}
+          />
         </div>
 
         <div className="grid flex-1 grid-cols-2 gap-1.5">
@@ -107,7 +132,7 @@ const MiniDashboardPreview = ({ variant }) => {
             className={cn(
               'rounded p-1.5',
               isDark
-                ? 'bg-[#18181b] ring-1 ring-[#2a2a30]'
+                ? 'bg-[#14161b] ring-1 ring-[#272b33]'
                 : 'bg-white ring-1 ring-slate-200'
             )}
           >
@@ -128,7 +153,7 @@ const MiniDashboardPreview = ({ variant }) => {
             className={cn(
               'rounded p-1.5',
               isDark
-                ? 'bg-[#18181b] ring-1 ring-[#2a2a30]'
+                ? 'bg-[#14161b] ring-1 ring-[#272b33]'
                 : 'bg-white ring-1 ring-slate-200'
             )}
           >

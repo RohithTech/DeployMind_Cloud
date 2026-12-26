@@ -17,8 +17,9 @@ export const DeploymentReadiness = ({ checks = [] }) => {
     ? {
         heading: 'Your project needs attention',
         description: 'Fix the items below before publishing your website.',
-        containerClass: 'border-red-200 bg-red-50/60',
-        iconClass: 'text-destructive',
+        containerClass:
+          'border-red-200 bg-red-50/60 dark:border-red-500/35 dark:bg-red-950/35',
+        iconClass: 'text-destructive dark:text-red-400',
         Icon: XCircle,
       }
     : {
@@ -27,8 +28,9 @@ export const DeploymentReadiness = ({ checks = [] }) => {
           runtimeChecks.length > 0
             ? 'Repository access will be verified during publishing.'
             : 'All required project checks are confirmed.',
-        containerClass: 'border-emerald-200 bg-emerald-50/60',
-        iconClass: 'text-success',
+        containerClass:
+          'border-emerald-200 bg-emerald-50/60 dark:border-emerald-500/35 dark:bg-emerald-950/35',
+        iconClass: 'text-success dark:text-emerald-400',
         Icon: CheckCircle2,
       }
 
@@ -79,18 +81,18 @@ export const DeploymentReadiness = ({ checks = [] }) => {
           {failedChecks.map((check) => (
             <li
               key={check.id}
-              className="flex items-start gap-2.5 rounded-lg border border-red-200/80 bg-red-50/40 px-3.5 py-2.5"
+              className="flex items-start gap-2.5 rounded-lg border border-red-200/80 bg-red-50/40 px-3.5 py-2.5 dark:border-red-500/30 dark:bg-red-950/25"
             >
               <XCircle
-                className="mt-0.5 size-4 shrink-0 text-destructive"
+                className="mt-0.5 size-4 shrink-0 text-destructive dark:text-red-400"
                 aria-hidden="true"
               />
               <div className="min-w-0">
-                <p className="text-xs font-semibold text-foreground">
+                <p className="text-xs font-semibold text-foreground dark:text-red-100">
                   {check.label}
                 </p>
                 {check.message ? (
-                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground dark:text-red-200/80">
                     {check.message}
                   </p>
                 ) : null}

@@ -37,6 +37,7 @@ export const ProjectConfiguration = ({
   onCreateProject,
   onRetryPreservedUpload,
   onCheckExistingProjects,
+  onSelectZipAgain,
 }) => {
   const prefersReducedMotion = useReducedMotion()
   const isStaticNoBuild =
@@ -122,6 +123,20 @@ export const ProjectConfiguration = ({
                       aria-hidden="true"
                     />
                     <span>Check Existing Projects</span>
+                  </Button>
+                ) : null}
+
+                {uploadError.code === 'STAGED_UPLOAD_EXPIRED' &&
+                onSelectZipAgain ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={onSelectZipAgain}
+                    className="h-8 gap-1.5 bg-white"
+                  >
+                    <RefreshCw className="size-3.5" aria-hidden="true" />
+                    <span>Select ZIP Again</span>
                   </Button>
                 ) : null}
 

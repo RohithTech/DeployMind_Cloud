@@ -30,12 +30,16 @@ const isBypassedAuthRedirect = (nextLocation) => {
 export const useUnsavedChanges = ({
   isDirty = false,
   allowNavigationRef = null,
+  shouldBypass = null,
 }) => {
   const shouldBlock = useCallback(
     ({ currentLocation, nextLocation }) => {
       if (!isDirty) return false
       if (allowNavigationRef?.current) return false
       if (isBypassedAuthRedirect(nextLocation)) return false
+      if (typeof shouldBypass === 'function' && shouldBypass({ currentLocation, nextLocation })) {
+        return false
+      }
 
       return (
         currentLocation.pathname !== nextLocation.pathname ||
@@ -43,7 +47,7 @@ export const useUnsavedChanges = ({
         currentLocation.hash !== nextLocation.hash
       )
     },
-    [allowNavigationRef, isDirty]
+    [allowNavigationRef, isDirty, shouldBypass]
   )
 
   const blocker = useBlocker(shouldBlock)

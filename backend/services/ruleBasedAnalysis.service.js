@@ -611,6 +611,13 @@ export const analyzeProjectRuleFirst = async (extractedFiles, options = {}) => {
     }
 
     // Step 7: Intelligent AI Fallback (dynamic primary -> fallback from .env)
+    if (options.disableAiFallback === true) {
+        throw new ValidationError(
+            "Rule-based analysis could not confidently detect the project framework (AI fallback disabled).",
+            422,
+            "RULE_BASED_LOW_CONFIDENCE"
+        );
+    }
     const fallbackReasonCode = assessment.reason || "LOW_CONFIDENCE";
     const fallbackReasonMessage = matches.length === 0
         ? "No deterministic framework rule matched the uploaded project."

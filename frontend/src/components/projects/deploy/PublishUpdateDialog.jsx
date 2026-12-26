@@ -67,7 +67,7 @@ export const PublishUpdateDialog = ({
               {versionNumber > 0 ? (
                 <Badge
                   variant="outline"
-                  className="h-5 rounded-full border-violet-200 bg-accent/60 px-2 font-mono text-[11px] font-semibold text-primary"
+                  className="h-5 rounded-full border-primary/25 bg-accent/60 px-2 font-mono text-[11px] font-semibold text-primary"
                 >
                   v{versionNumber}
                 </Badge>

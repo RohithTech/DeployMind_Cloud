@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import yauzl from "yauzl";
@@ -176,7 +177,67 @@ const resolveProjectRoot = async (extractDir) => {
     return currentDir;
 };
 
-const collectProjectFiles = async (rootDir, currentDir = rootDir, collected = []) => {
+/**
+ * Computes the canonical SHA-256 digest over extracted project files using
+ * per-file streaming so the full project is never buffered in RAM.
+ * Matches the exact format of the legacy in-memory digest:
+ * sorted by relativePath, hashing `${relativePath}\0${size}\0` + file bytes.
+ */
+export const hashProjectFilesStreaming = async (files) => {
+    const hash = crypto.createHash("sha256");
+    const sorted = [...files].sort((a, b) =>
+        a.relativePath.localeCompare(b.relativePath)
+    );
+
+    for (const file of sorted) {
+        hash.update(`${file.relativePath}\0${file.size}\0`);
+        if (Buffer.isBuffer(file.content)) {
+            hash.update(file.content);
+        } else if (typeof file.content === "string") {
+            hash.update(file.content);
+        } else {
+            await new Promise((resolve, reject) => {
+                const stream = fs.createReadStream(file.fullPath);
+                stream.on("data", (chunk) => hash.update(chunk));
+                stream.on("end", resolve);
+                stream.on("error", reject);
+            });
+        }
+    }
+
+    return hash.digest("hex");
+};
+
+/**
+ * Traverses an extracted project directory, enforces symlink/size/exclusion rules,
+ * runs credential scanning per file, and returns lightweight metadata objects
+ * WITHOUT retaining file Buffers in memory.
+ */
+export const collectProjectFileMetadata = async (
+    rootDir,
+    currentDir = rootDir,
+    collected = []
+) => collectProjectFiles(rootDir, currentDir, collected, { includeContent: false });
+
+const BINARY_ASSET_EXTS = new Set([
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tiff",
+    ".woff", ".woff2", ".ttf", ".eot", ".otf",
+    ".mp3", ".mp4", ".wav", ".ogg", ".webm",
+    ".pdf", ".zip", ".gz", ".tar", ".tgz", ".rar", ".7z",
+    ".exe", ".dll", ".so", ".dylib", ".wasm", ".jar", ".class", ".pyc"
+]);
+
+export const isBinaryAssetPath = (relativePosixPath) =>
+    BINARY_ASSET_EXTS.has(path.extname(String(relativePosixPath || "")).toLowerCase());
+
+export const collectProjectFiles = async (
+    rootDir,
+    currentDir = rootDir,
+    collected = [],
+    options = {}
+) => {
+    const includeContent = options.includeContent !== false;
+    const metadataForBinaryAssets = options.metadataForBinaryAssets === true;
     const entries = await fs.promises.readdir(currentDir, { withFileTypes: true });
 
     for (const entry of entries) {
@@ -197,7 +258,7 @@ const collectProjectFiles = async (rootDir, currentDir = rootDir, collected = []
         }
 
         if (entry.isDirectory()) {
-            await collectProjectFiles(rootDir, fullPath, collected);
+            await collectProjectFiles(rootDir, fullPath, collected, options);
         } else if (entry.isFile()) {
             const fileStats = await fs.promises.stat(fullPath);
             if (fileStats.size > MAX_SOURCE_FILE_BYTES) {
@@ -211,19 +272,25 @@ const collectProjectFiles = async (rootDir, currentDir = rootDir, collected = []
             const content = await fs.promises.readFile(fullPath);
             scanBufferForCredentials(content, relativePosix);
 
-            collected.push({
+            const record = {
                 relativePath: relativePosix,
                 fullPath,
-                size: content.length,
-                content
-            });
+                size: content.length
+            };
+            const retainContent =
+                includeContent &&
+                !(metadataForBinaryAssets && isBinaryAssetPath(relativePosix));
+            if (retainContent) {
+                record.content = content;
+            }
+            collected.push(record);
         }
     }
 
     return collected;
 };
 
-export const extractAndValidateZip = async (zipPath, extractDir) => {
+export const extractAndValidateZip = async (zipPath, extractDir, options = {}) => {
     await validateZipFileSignature(zipPath);
     await fs.promises.mkdir(extractDir, { recursive: true });
 
@@ -346,7 +413,9 @@ export const extractAndValidateZip = async (zipPath, extractDir) => {
     }
 
     const projectRoot = await resolveProjectRoot(extractDir);
-    const files = await collectProjectFiles(projectRoot);
+    const files = await collectProjectFiles(projectRoot, projectRoot, [], {
+        metadataForBinaryAssets: options.metadataForBinaryAssets === true
+    });
 
     if (files.length === 0) {
         throw new ValidationError(

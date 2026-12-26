@@ -34,6 +34,7 @@ import { TechnologyIcon } from '@/components/projects/TechnologyIcon'
 import { PublishUpdateDialog } from '@/components/projects/deploy/PublishUpdateDialog'
 import { AutoDeploySettingsCard } from '@/components/projects/details/AutoDeploySettingsCard'
 import { ProjectBuildConfigSection } from '@/components/projects/details/ProjectBuildConfigSection'
+import { ProjectDeploymentsTab } from '@/components/projects/details/ProjectDeploymentsTab'
 import { ProjectHostingSection } from '@/components/projects/details/ProjectHostingSection'
 import { ProjectOverviewCards } from '@/components/projects/details/ProjectOverviewCards'
 import { ProjectRepositorySection } from '@/components/projects/details/ProjectRepositorySection'
@@ -60,6 +61,7 @@ import {
   mapProjectForDashboard,
   pinProject,
   reconcileProjectVersion,
+  retryProjectSourceUpload,
   unpinProject,
 } from '@/services/project.service'
 import {
@@ -107,6 +109,8 @@ export const ProjectDetails = () => {
   const [restoreOpen, setRestoreOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPinPending, setIsPinPending] = useState(false)
+  const [isRetrySourceUploadPending, setIsRetrySourceUploadPending] =
+    useState(false)
   const [isReconcilingVersion, setIsReconcilingVersion] = useState(false)
   const [isCheckingUpdateStatus, setIsCheckingUpdateStatus] = useState(false)
   const pinLockRef = useRef(false)
@@ -329,21 +333,36 @@ export const ProjectDetails = () => {
           : null
 
       if (deletedId) {
-        await queryClient.cancelQueries({
-          queryKey: ['deployments', userId, deletedId],
-        })
-        await queryClient.cancelQueries({
-          queryKey: ['deployment-logs', userId, deletedId],
-        })
+        await Promise.all([
+          queryClient.cancelQueries({
+            queryKey: ['deployments', userId, deletedId],
+          }),
+          queryClient.cancelQueries({
+            queryKey: ['deployment-logs', userId, deletedId],
+          }),
+          queryClient.cancelQueries({
+            queryKey: ['project-versions', userId, deletedId],
+          }),
+          queryClient.cancelQueries({
+            queryKey: ['project-version', userId, deletedId],
+          }),
+        ])
         queryClient.removeQueries({
           queryKey: ['deployments', userId, deletedId],
         })
         queryClient.removeQueries({
           queryKey: ['deployment-logs', userId, deletedId],
+        })
+        queryClient.removeQueries({
+          queryKey: ['project-versions', userId, deletedId],
+        })
+        queryClient.removeQueries({
+          queryKey: ['project-version', userId, deletedId],
         })
         queryClient.removeQueries({
           queryKey: ['projects', userId, 'detail', deletedId],
         })
+        useNotificationStore.getState().neutralizeProjectLinks(deletedId)
       }
 
       await queryClient.invalidateQueries({
@@ -364,6 +383,32 @@ export const ProjectDetails = () => {
     },
     [queryClient, userId, id, navigate]
   )
+
+  const handleRetrySourceUpload = useCallback(async () => {
+    if (!id || isRetrySourceUploadPending) return
+    setIsRetrySourceUploadPending(true)
+    try {
+      const result = await retryProjectSourceUpload(id)
+      await Promise.all([
+        refetch(),
+        queryClient.invalidateQueries({ queryKey: ['projects', userId] }),
+      ])
+      toast.success(
+        result.projectName
+          ? `Source upload completed for ${result.projectName}.`
+          : 'Source upload completed.'
+      )
+    } catch (error) {
+      toast.error(
+        error?.code === 'SOURCE_UPLOAD_STAGING_EXPIRED'
+          ? 'Temporary project files have expired. Upload the original ZIP again.'
+          : error?.message || 'Unable to retry source upload.'
+      )
+      await refetch()
+    } finally {
+      setIsRetrySourceUploadPending(false)
+    }
+  }, [id, isRetrySourceUploadPending, queryClient, refetch, userId])
 
   const handlePartialCleanup = useCallback(
     async (cleanupResult) => {
@@ -559,8 +604,22 @@ export const ProjectDetails = () => {
   }
 
   const handleScrollToHistory = () => {
-    const el = document.getElementById('version-history')
-    el?.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'start' })
+    const next = new URLSearchParams(searchParams)
+    next.set('tab', 'versions')
+    setSearchParams(next, { replace: true })
+  }
+
+  const ALLOWED_TABS = ['overview', 'deployments', 'versions', 'configuration', 'settings']
+  const rawTab = (searchParams.get('tab') || '').trim().toLowerCase()
+  const activeTab = ALLOWED_TABS.includes(rawTab) ? rawTab : 'overview'
+  const setActiveTab = (tabId) => {
+    const next = new URLSearchParams(searchParams)
+    if (tabId === 'overview') {
+      next.delete('tab')
+    } else {
+      next.set('tab', tabId)
+    }
+    setSearchParams(next, { replace: true })
   }
 
   return (
@@ -688,7 +747,7 @@ export const ProjectDetails = () => {
                 {latestVersionNumber > 0 ? (
                   <Badge
                     variant="outline"
-                    className="h-5 rounded-full border-violet-200 bg-accent/60 px-2 font-mono text-[11px] font-semibold text-primary"
+                    className="h-5 rounded-full border-primary/25 bg-accent/60 px-2 font-mono text-[11px] font-semibold text-primary"
                   >
                     v{latestVersionNumber}
                   </Badge>
@@ -720,6 +779,33 @@ export const ProjectDetails = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
+            {(project.status === 'upload_failed' ||
+              project.status === 'repo_created') &&
+            !isArchived &&
+            !isDeletionProcessing ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isRetrySourceUploadPending}
+                onClick={handleRetrySourceUpload}
+                className="min-h-10 gap-1.5 bg-white px-3.5 sm:min-h-9"
+              >
+                <RefreshCw
+                  className={
+                    isRetrySourceUploadPending
+                      ? 'size-4 animate-spin'
+                      : 'size-4'
+                  }
+                  aria-hidden="true"
+                />
+                <span>
+                  {isRetrySourceUploadPending
+                    ? 'Retrying source upload...'
+                    : 'Retry Source Upload'}
+                </span>
+              </Button>
+            ) : null}
+
             {canUploadVersion ? (
               <Button
                 type="button"
@@ -882,30 +968,78 @@ export const ProjectDetails = () => {
         </div>
       </header>
 
-      {/* Main Responsive Two-Column Content */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <div className="min-w-0 space-y-5 lg:col-span-7">
-          <ProjectOverviewCards project={project} />
-          <VersionHistory
-            project={project}
-            projectId={project.id}
-            latestVersionNumber={latestVersionNumber}
-            repositoryUrl={project.github?.repositoryUrl || null}
-            canUploadVersion={canUploadVersion}
-            canRestoreVersion={canUploadVersion}
-            hasExistingHosting={hasExistingHosting}
-            canDeploy={canDeployWebsite}
-            onUploadVersion={() => setUploadVersionOpen(true)}
-            onPublishUpdate={handleOpenPublishUpdate}
-            onVersionRestored={() => {
-              refetch()
-            }}
-          />
-          <ProjectBuildConfigSection project={project} />
-        </div>
+      {/* URL-Persisted Project Workspace Tabs */}
+      <nav
+        aria-label="Project sections"
+        className="flex gap-1 overflow-x-auto border-b border-border"
+      >
+        {[
+          { id: 'overview', label: 'Overview' },
+          { id: 'deployments', label: 'Deployments' },
+          {
+            id: 'versions',
+            label: latestVersionNumber > 0 ? `Versions (${latestVersionNumber})` : 'Versions',
+          },
+          { id: 'configuration', label: 'Configuration' },
+          { id: 'settings', label: 'Settings' },
+        ].map((tab) => {
+          const isActive = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              aria-current={isActive ? 'page' : undefined}
+              className={`shrink-0 border-b-2 px-3.5 py-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                isActive
+                  ? 'border-primary text-foreground'
+                  : 'border-transparent text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {tab.label}
+            </button>
+          )
+        })}
+      </nav>
 
-        <div className="min-w-0 space-y-5 lg:col-span-5">
-          <ProjectHostingSection project={project} canDeploy={canDeployWebsite} />
+      {/* Active Tab Content */}
+      {activeTab === 'overview' ? (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="min-w-0 space-y-5 lg:col-span-7">
+            <ProjectOverviewCards project={project} />
+          </div>
+          <div className="min-w-0 space-y-5 lg:col-span-5">
+            <ProjectHostingSection project={project} canDeploy={canDeployWebsite} />
+            <ProjectRepositorySection project={project} />
+          </div>
+        </div>
+      ) : null}
+
+      {activeTab === 'deployments' ? (
+        <ProjectDeploymentsTab projectId={project.id} canDeploy={canDeployWebsite} />
+      ) : null}
+
+      {activeTab === 'versions' ? (
+        <VersionHistory
+          project={project}
+          projectId={project.id}
+          latestVersionNumber={latestVersionNumber}
+          repositoryUrl={project.github?.repositoryUrl || null}
+          canUploadVersion={canUploadVersion}
+          canRestoreVersion={canUploadVersion}
+          hasExistingHosting={hasExistingHosting}
+          canDeploy={canDeployWebsite}
+          onUploadVersion={() => setUploadVersionOpen(true)}
+          onPublishUpdate={handleOpenPublishUpdate}
+          onVersionRestored={() => {
+            refetch()
+          }}
+        />
+      ) : null}
+
+      {activeTab === 'configuration' ? (
+        <div className="space-y-5">
+          <ProjectBuildConfigSection project={project} />
           <AutoDeploySettingsCard
             project={project}
             disabled={isArchived || isDeletionProcessing || isSourceUpdateBlocking}
@@ -913,9 +1047,60 @@ export const ProjectDetails = () => {
               refetch()
             }}
           />
-          <ProjectRepositorySection project={project} />
         </div>
-      </div>
+      ) : null}
+
+      {activeTab === 'settings' ? (
+        <div className="space-y-5">
+          <section className="rounded-xl border border-border bg-card p-5 shadow-sm">
+            <h2 className="text-base font-semibold text-foreground">
+              General Settings
+            </h2>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              Update your project name, description, or visibility settings.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isDeletionProcessing || isArchived || isSourceUpdateBlocking}
+                onClick={() => setEditOpen(true)}
+              >
+                Edit Project Details
+              </Button>
+              {isArchived && !isDeletionProcessing ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setRestoreOpen(true)}
+                >
+                  Restore Project
+                </Button>
+              ) : null}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-destructive/30 bg-card p-5 shadow-sm">
+            <h2 className="text-base font-semibold text-destructive">
+              Danger Zone
+            </h2>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              Deleting this project removes it from your workspace and can
+              optionally clean up linked GitHub and hosting resources.
+            </p>
+            <div className="mt-4">
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={isDeletionProcessing || isSourceUpdateBlocking}
+                onClick={() => setDeleteOpen(true)}
+              >
+                Delete Project
+              </Button>
+            </div>
+          </section>
+        </div>
+      ) : null}
 
       <UploadVersionDialog
         project={project}

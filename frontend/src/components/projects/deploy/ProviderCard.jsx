@@ -53,7 +53,7 @@ export const ProviderCard = forwardRef(
             ? 'cursor-not-allowed border-border/70 bg-secondary/40 opacity-85'
             : isSelected
               ? 'cursor-pointer border-primary bg-accent/60 ring-1 ring-primary/25'
-              : 'cursor-pointer border-border bg-card hover:border-violet-200 hover:bg-background/50'
+              : 'cursor-pointer border-border bg-card hover:border-primary/25 hover:bg-background/50'
         )}
       >
         <div className="flex items-start justify-between gap-3">
@@ -65,7 +65,7 @@ export const ProviderCard = forwardRef(
                 isDisabled
                   ? 'border-border bg-white text-muted-foreground'
                   : isSelected
-                    ? 'border-violet-200 bg-white text-primary'
+                    ? 'border-primary/25 bg-white text-primary'
                     : 'border-border bg-background text-foreground'
               )}
             >
@@ -86,7 +86,7 @@ export const ProviderCard = forwardRef(
             {isRecommended && !isDisabled ? (
               <Badge
                 variant="outline"
-                className="h-5 gap-1 rounded-full border-violet-200 bg-white px-2 text-[10px] font-medium text-primary"
+                className="h-5 gap-1 rounded-full border-primary/25 bg-white px-2 text-[10px] font-medium text-primary"
               >
                 <Sparkles className="size-2.5" aria-hidden="true" />
                 <span>Recommended</span>

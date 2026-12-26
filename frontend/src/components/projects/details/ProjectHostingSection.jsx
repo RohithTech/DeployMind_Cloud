@@ -33,7 +33,7 @@ const CopyUrlButton = ({ url, label }) => {
       size="sm"
       onClick={handleCopy}
       aria-label={`Copy ${label} URL`}
-      className="min-h-10 gap-1.5 bg-white sm:min-h-8"
+      className="min-h-10 gap-1.5 sm:min-h-8"
     >
       {copied ? (
         <Check className="size-3.5 text-emerald-600" aria-hidden="true" />
@@ -61,7 +61,7 @@ const ProviderDetailCard = ({
         <div className="flex min-w-0 items-center gap-2.5">
           <span
             aria-hidden="true"
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-white text-primary ring-1 ring-border"
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-card text-primary ring-1 ring-border"
           >
             <Icon className="size-4" />
           </span>
@@ -113,7 +113,7 @@ const ProviderDetailCard = ({
                   asChild
                   variant="outline"
                   size="sm"
-                  className="min-h-10 gap-1.5 bg-white sm:min-h-8"
+                  className="min-h-10 gap-1.5 sm:min-h-8"
                 >
                   <a href={safeUrl} target="_blank" rel="noopener noreferrer">
                     <ExternalLink className="size-3.5" aria-hidden="true" />

@@ -183,7 +183,7 @@ const resolveTechnology = (framework) => {
     return { component: null, bg: 'bg-secondary border-border' }
   }
   const found = TECHNOLOGY_MAP.find((entry) => entry.match(normalized))
-  return found || { component: null, bg: 'bg-accent border-violet-100' }
+  return found || { component: null, bg: 'bg-accent border-primary/20' }
 }
 
 /**

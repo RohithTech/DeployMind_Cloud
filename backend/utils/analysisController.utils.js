@@ -1,6 +1,7 @@
 import { ValidationError } from "./fileValidator.js";
 import { cleanupPaths } from "./cleanup.js";
 import { extractAndValidateZip } from "../services/zip.service.js";
+import { createStagedUpload } from "../services/stagedUpload.service.js";
 
 export const buildErrorPayload = (error, defaultCode, defaultMessage, durationMs, extra = {}) => {
     const payload = {
@@ -46,7 +47,8 @@ export const createProjectAnalyzeHandler = ({
     defaultErrorMessage = "Failed to analyze uploaded project.",
     includeProviderMetadata = false,
     ruleBasedMode = false,
-    hybridMode = false
+    hybridMode = false,
+    stageUploads = false
 }) => async (req, res) => {
     const startTime = Date.now();
     const uploadDir = req.uploadContext ? req.uploadContext.uploadDir : null;
@@ -54,6 +56,10 @@ export const createProjectAnalyzeHandler = ({
     const useRuleBasedMode = Boolean(ruleBasedMode || hybridMode);
 
     let extractionCompleted = false;
+    let stagedUpload = null;
+    let stagedUploadCreationFailed = false;
+    let extractionDurationMs = null;
+    let frameworkDetectionDurationMs = null;
     let responseStatus = 500;
     let responseBody = null;
 
@@ -66,12 +72,16 @@ export const createProjectAnalyzeHandler = ({
             );
         }
 
+        const extractionStart = Date.now();
         const extraction = await extractAndValidateZip(req.file.path, extractDir);
+        extractionDurationMs = Date.now() - extractionStart;
         extractionCompleted = true;
 
+        const analysisStart = Date.now();
         const analysisResult = useRuleBasedMode
             ? await analyzeFiles(extraction.files, extractAnalysisRequestOptions(req))
             : await analyzeFiles(extraction.files);
+        frameworkDetectionDurationMs = Date.now() - analysisStart;
 
         const stats = {
             ...extraction.stats,
@@ -96,8 +106,48 @@ export const createProjectAnalyzeHandler = ({
         } else {
             responseStatus = 200;
             const { statusCode: _ignoredStatus, ...ruleBasedFields } = useRuleBasedMode ? analysisResult : {};
+
+            if (stageUploads) {
+                try {
+                    stagedUpload = await createStagedUpload({
+                        userId: req.user.id,
+                        uploadContext: req.uploadContext,
+                        file: req.file,
+                        extraction,
+                        analysisResult,
+                        stats: {
+                            ...extraction.stats,
+                            uploadableFileCount: extraction.stats.uploadableFileCount
+                        }
+                    });
+                } catch (stagingError) {
+                    stagedUploadCreationFailed = true;
+                    throw stagingError;
+                }
+            }
+
             responseBody = {
                 success: true,
+                ...(stagedUpload
+                    ? {
+                        uploadId: stagedUpload.uploadId,
+                        expiresAt: stagedUpload.expiresAt.toISOString(),
+                        zipSize: req.file.size,
+                        eligibleFileCount: extraction.stats.uploadableFileCount,
+                        ignoredFileCount: extraction.stats.ignoredEntryCount,
+                        detectedFramework:
+                            analysisResult.detectedFramework ||
+                            analysisResult.framework ||
+                            null,
+                        diagnostics: {
+                            operationId: stagedUpload.uploadId,
+                            zipValidationAndExtractionMs: extractionDurationMs,
+                            credentialScanningIncluded: true,
+                            frameworkDetectionMs: frameworkDetectionDurationMs,
+                            totalMs: Date.now() - startTime
+                        }
+                    }
+                    : {}),
                 ...(includeProviderMetadata
                     ? {
                         provider: analysisResult.provider ?? null,
@@ -132,7 +182,9 @@ export const createProjectAnalyzeHandler = ({
             }
         );
     } finally {
-        await cleanupPaths(uploadDir, extractDir);
+        if (!stagedUpload || stagedUploadCreationFailed) {
+            await cleanupPaths(uploadDir, extractDir);
+        }
     }
 
     return res.status(responseStatus).json(responseBody);

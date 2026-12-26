@@ -9,7 +9,9 @@ import { ValidationError } from "../utils/fileValidator.js";
 import {
     BCRYPT_MAX_PASSWORD_BYTES,
     validateChangePasswordInput,
+    validateCreatePasswordInput,
     validateForgotPasswordInput,
+    validateGooglePasswordConfirmInput,
     validateLoginInput,
     validateProfileUpdateInput,
     validateRegistrationInput,
@@ -40,12 +42,45 @@ const DUMMY_OTP_HASH = "0".repeat(64);
 const FORGOT_PASSWORD_GENERIC_MESSAGE =
     "If the email is registered, a verification code will be sent.";
 
+const computeAuthCapabilities = (user) => {
+    const rawProviders =
+        Array.isArray(user?.authProviders) && user.authProviders.length > 0
+            ? user.authProviders
+            : ["local"];
+    const hasPassword = Boolean(
+        typeof user?.passwordHash === "string" && user.passwordHash.length > 0
+    );
+    const googleConnected = Boolean(
+        typeof user?.googleId === "string" && user.googleId.trim().length > 0
+    );
+
+    const authProviders = [];
+    if (hasPassword || (!googleConnected && rawProviders.includes("local"))) {
+        authProviders.push("local");
+    }
+    if (googleConnected) {
+        authProviders.push("google");
+    }
+
+    return {
+        authProviders: authProviders.length > 0 ? authProviders : ["local"],
+        hasPassword,
+        googleConnected,
+        canChangePassword: hasPassword,
+        canCreatePassword: !hasPassword && googleConnected,
+        canConnectGoogle: !googleConnected,
+        canDisconnectGoogle: googleConnected && hasPassword
+    };
+};
+
 const formatPublicUser = (user) => ({
     id: String(user._id),
     name: user.name,
     email: user.email,
     role: user.role,
-    status: user.status
+    status: user.status,
+    ...(user.avatar ? { avatarUrl: user.avatar } : {}),
+    ...computeAuthCapabilities(user)
 });
 
 const formatFullProfile = (user) => ({
@@ -54,10 +89,40 @@ const formatFullProfile = (user) => ({
     email: user.email,
     role: user.role,
     status: user.status,
+    avatarUrl: user.avatar || null,
+    isEmailVerified: Boolean(user.isEmailVerified),
+    ...computeAuthCapabilities(user),
     lastLoginAt: user.lastLoginAt || null,
     createdAt: user.createdAt || null,
     updatedAt: user.updatedAt || null
 });
+
+const sanitizeGoogleDisplayName = (rawName, email) => {
+    const candidate = typeof rawName === "string" && rawName.trim()
+        ? rawName.trim()
+        : String(email || "User").split("@")[0];
+    const cleaned = candidate.replace(/[\0\r\n]/g, " ").trim();
+    if (cleaned.length >= 2) {
+        return cleaned.slice(0, 80);
+    }
+    return cleaned.padEnd(2, " ").trim().slice(0, 80) || "DeployMind User";
+};
+
+const sanitizeGoogleAvatarUrl = (rawPicture) => {
+    if (typeof rawPicture !== "string") {
+        return null;
+    }
+    const trimmed = rawPicture.trim();
+    if (!trimmed || trimmed.length > 2048) {
+        return null;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === "https:" ? trimmed : null;
+    } catch {
+        return null;
+    }
+};
 
 const isTransactionUnsupportedError = (error) => {
     if (!error) return false;
@@ -166,43 +231,8 @@ export const createAuthService = (deps = {}) => {
         };
     };
 
-    const loginUserAccount = async (rawBody, { userAgent = null, ipAddress = null } = {}) => {
-        const { email, password } = validateLoginInput(rawBody);
+    const issueUserSession = async ({ user, userAgent = null, ipAddress = null, now = nowFn() }) => {
         const config = getAuthConfig();
-
-        const user = await UserModel.findOne({ email }).select("+passwordHash");
-
-        // Enforce bcrypt 72-byte ceiling cleanly without truncation or revealing password rules on login
-        if (!user || Buffer.byteLength(password, "utf8") > BCRYPT_MAX_PASSWORD_BYTES) {
-            await bcryptLib.compare("dummy_constant_time_check", DUMMY_PASSWORD_HASH);
-            throw new ValidationError(
-                "Invalid email or password.",
-                401,
-                "INVALID_CREDENTIALS"
-            );
-        }
-
-        const passwordMatches = await bcryptLib.compare(password, user.passwordHash);
-        if (!passwordMatches) {
-            throw new ValidationError(
-                "Invalid email or password.",
-                401,
-                "INVALID_CREDENTIALS"
-            );
-        }
-
-        if (user.status !== "active") {
-            throw new ValidationError(
-                "Account is suspended or inactive. Please contact an administrator.",
-                403,
-                "ACCOUNT_INACTIVE"
-            );
-        }
-
-        const now = nowFn();
-        user.lastLoginAt = now;
-        await user.save();
-
         const sessionId = generateSessionId();
         const tokenFamilyId = generateTokenFamilyId();
         const rawRefreshToken = generateOpaqueRefreshToken();
@@ -234,9 +264,178 @@ export const createAuthService = (deps = {}) => {
                 id: String(user._id),
                 name: user.name,
                 email: user.email,
-                role: user.role
+                role: user.role,
+                ...(user.avatar ? { avatarUrl: user.avatar } : {}),
+                ...computeAuthCapabilities(user)
             }
         };
+    };
+
+    const loginUserAccount = async (rawBody, { userAgent = null, ipAddress = null } = {}) => {
+        const { email, password } = validateLoginInput(rawBody);
+
+        const user = await UserModel.findOne({ email }).select("+passwordHash");
+
+        // Guard against missing user, Google-only accounts (no passwordHash), and bcrypt 72-byte ceiling
+        if (
+            !user ||
+            typeof user.passwordHash !== "string" ||
+            !user.passwordHash ||
+            Buffer.byteLength(password, "utf8") > BCRYPT_MAX_PASSWORD_BYTES
+        ) {
+            await bcryptLib.compare("dummy_constant_time_check", DUMMY_PASSWORD_HASH);
+            throw new ValidationError(
+                "Invalid email or password.",
+                401,
+                "INVALID_CREDENTIALS"
+            );
+        }
+
+        const passwordMatches = await bcryptLib.compare(password, user.passwordHash);
+        if (!passwordMatches) {
+            throw new ValidationError(
+                "Invalid email or password.",
+                401,
+                "INVALID_CREDENTIALS"
+            );
+        }
+
+        if (user.status !== "active") {
+            throw new ValidationError(
+                "Account is suspended or inactive. Please contact an administrator.",
+                403,
+                "ACCOUNT_INACTIVE"
+            );
+        }
+
+        const now = nowFn();
+        user.lastLoginAt = now;
+        await user.save();
+
+        return issueUserSession({ user, userAgent, ipAddress, now });
+    };
+
+    const authenticateWithGoogleIdentity = async (
+        identity,
+        { userAgent = null, ipAddress = null } = {}
+    ) => {
+        const sub = typeof identity?.sub === "string" ? identity.sub.trim() : "";
+        const email = typeof identity?.email === "string" ? identity.email.trim().toLowerCase() : "";
+        const emailVerified = identity?.emailVerified === true;
+
+        if (!sub || !email) {
+            throw new ValidationError(
+                "Verified Google identity is incomplete.",
+                401,
+                "GOOGLE_IDENTITY_INCOMPLETE"
+            );
+        }
+
+        if (!emailVerified) {
+            throw new ValidationError(
+                "Google account email address is not verified.",
+                403,
+                "GOOGLE_EMAIL_NOT_VERIFIED"
+            );
+        }
+
+        const safeAvatar = sanitizeGoogleAvatarUrl(identity?.picture);
+        const now = nowFn();
+
+        // Scenario A: Existing linked Google user
+        let user = await UserModel.findOne({ googleId: sub }).select("+googleId +passwordHash");
+
+        if (user) {
+            if (user.status !== "active") {
+                throw new ValidationError(
+                    "Account is suspended or inactive. Please contact an administrator.",
+                    403,
+                    "ACCOUNT_INACTIVE"
+                );
+            }
+
+            user.lastLoginAt = now;
+            user.isEmailVerified = true;
+            if (safeAvatar && !user.avatar) {
+                user.avatar = safeAvatar;
+            }
+            await user.save();
+
+            return issueUserSession({ user, userAgent, ipAddress, now });
+        }
+
+        // Scenario C: Check for existing password-based account with matching email
+        // NEVER auto-link or merge accounts without explicit reauthenticated consent.
+        const existingByEmail = await UserModel.findOne({ email }).select("+googleId +passwordHash");
+        if (existingByEmail) {
+            if (existingByEmail.status !== "active") {
+                throw new ValidationError(
+                    "Account is suspended or inactive. Please contact an administrator.",
+                    403,
+                    "ACCOUNT_INACTIVE"
+                );
+            }
+
+            throw new ValidationError(
+                "An account with this email already exists. Please sign in with your password.",
+                409,
+                "GOOGLE_ACCOUNT_LINK_REQUIRED"
+            );
+        }
+
+        // Scenario B: Create new Google-only client user without a passwordHash
+        const safeName = sanitizeGoogleDisplayName(identity?.name, email);
+
+        try {
+            user = await UserModel.create({
+                name: safeName,
+                email,
+                googleId: sub,
+                authProviders: ["google"],
+                avatar: safeAvatar,
+                isEmailVerified: true,
+                role: "client",
+                status: "active",
+                tokenVersion: 0,
+                lastLoginAt: now
+            });
+        } catch (error) {
+            // Scenario E: Handle concurrent duplicate-key creation races safely
+            if (error && error.code === 11000) {
+                const racedGoogleUser = await UserModel.findOne({ googleId: sub }).select("+googleId +passwordHash");
+                if (racedGoogleUser) {
+                    if (racedGoogleUser.status !== "active") {
+                        throw new ValidationError(
+                            "Account is suspended or inactive. Please contact an administrator.",
+                            403,
+                            "ACCOUNT_INACTIVE"
+                        );
+                    }
+                    racedGoogleUser.lastLoginAt = now;
+                    await racedGoogleUser.save();
+                    return issueUserSession({ user: racedGoogleUser, userAgent, ipAddress, now });
+                }
+
+                const racedEmailUser = await UserModel.findOne({ email }).lean();
+                if (racedEmailUser) {
+                    if (racedEmailUser.status !== "active") {
+                        throw new ValidationError(
+                            "Account is suspended or inactive. Please contact an administrator.",
+                            403,
+                            "ACCOUNT_INACTIVE"
+                        );
+                    }
+                    throw new ValidationError(
+                        "An account with this email already exists. Please sign in with your password.",
+                        409,
+                        "GOOGLE_ACCOUNT_LINK_REQUIRED"
+                    );
+                }
+            }
+            throw error;
+        }
+
+        return issueUserSession({ user, userAgent, ipAddress, now });
     };
 
     const refreshUserSession = async ({ rawRefreshToken, userAgent = null, ipAddress = null } = {}) => {
@@ -262,7 +461,7 @@ export const createAuthService = (deps = {}) => {
             {
                 $set: { revokedAt: now }
             },
-            { new: false }
+            { returnDocument: "before" }
         );
 
         if (!consumedToken) {
@@ -382,7 +581,7 @@ export const createAuthService = (deps = {}) => {
     };
 
     const getCurrentUserProfile = async ({ userId }) => {
-        const user = await UserModel.findById(userId).lean();
+        const user = await UserModel.findById(userId).select("+passwordHash +googleId").lean();
         if (!user || user.status !== "active") {
             throw new ValidationError("Authenticated user not found.", 401, "USER_NOT_FOUND");
         }
@@ -395,8 +594,10 @@ export const createAuthService = (deps = {}) => {
         const updated = await UserModel.findOneAndUpdate(
             { _id: userId, status: "active" },
             { $set: { name } },
-            { new: true, runValidators: true }
-        ).lean();
+            { returnDocument: "after", runValidators: true }
+        )
+            .select("+passwordHash +googleId")
+            .lean();
 
         if (!updated) {
             throw new ValidationError("Authenticated user not found.", 401, "USER_NOT_FOUND");
@@ -412,6 +613,14 @@ export const createAuthService = (deps = {}) => {
         const user = await UserModel.findById(userId).select("+passwordHash");
         if (!user || user.status !== "active") {
             throw new ValidationError("Authenticated user not found.", 401, "USER_NOT_FOUND");
+        }
+
+        if (typeof user.passwordHash !== "string" || !user.passwordHash) {
+            throw new ValidationError(
+                "No password is configured for this account. Use Create Password after verifying with Google.",
+                400,
+                "PASSWORD_NOT_CONFIGURED"
+            );
         }
 
         if (Buffer.byteLength(currentPassword, "utf8") > BCRYPT_MAX_PASSWORD_BYTES) {
@@ -480,9 +689,9 @@ export const createAuthService = (deps = {}) => {
 
         otpCooldownStore.set(email, nowMs);
 
-        const user = await UserModel.findOne({ email }).lean();
+        const user = await UserModel.findOne({ email }).select("+passwordHash").lean();
 
-        if (!user || user.status !== "active") {
+        if (!user || user.status !== "active" || typeof user.passwordHash !== "string" || !user.passwordHash) {
             // Perform equivalent hashing work so timing does not reveal account existence
             hashOtp({
                 userId: "dummy-user",
@@ -521,7 +730,7 @@ export const createAuthService = (deps = {}) => {
                     expiresAt
                 }
             },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: "after" }
         );
 
         try {
@@ -630,7 +839,7 @@ export const createAuthService = (deps = {}) => {
                     attempts: { $lt: config.otpMaxAttempts }
                 },
                 { $inc: { attempts: 1 } },
-                { new: true }
+                { returnDocument: "after" }
             );
 
             if (!incremented) {
@@ -735,6 +944,15 @@ export const createAuthService = (deps = {}) => {
             );
         }
 
+        if (typeof candidateUser.passwordHash !== "string" || !candidateUser.passwordHash) {
+            await PasswordResetTokenModel.deleteOne({ _id: existingToken._id });
+            throw new ValidationError(
+                "This account uses Google sign-in. Create a password from Settings after verifying with Google.",
+                400,
+                "PASSWORD_NOT_CONFIGURED"
+            );
+        }
+
         const reusedCurrent = await bcryptLib.compare(newPassword, candidateUser.passwordHash);
         if (reusedCurrent) {
             throw new ValidationError(
@@ -767,7 +985,7 @@ export const createAuthService = (deps = {}) => {
             }
 
             const updatedUser = await UserModel.findOneAndUpdate(
-                { _id: consumedToken.userId, status: "active" },
+                { _id: consumedToken.userId, status: "active", passwordHash: { $type: "string" } },
                 {
                     $set: {
                         passwordHash: newPasswordHash,
@@ -799,15 +1017,321 @@ export const createAuthService = (deps = {}) => {
         return { passwordReset: true };
     };
 
+    const verifyGoogleReauthForPasswordCreation = async ({ userId, googleSub }) => {
+        const sub = typeof googleSub === "string" ? googleSub.trim() : "";
+        if (!sub) {
+            throw new ValidationError(
+                "Google identity verification failed.",
+                401,
+                "GOOGLE_IDENTITY_INCOMPLETE"
+            );
+        }
+
+        const user = await UserModel.findById(userId).select("+googleId +passwordHash").lean();
+        if (!user || user.status !== "active") {
+            throw new ValidationError("Authenticated user not found.", 401, "USER_NOT_FOUND");
+        }
+
+        if (typeof user.passwordHash === "string" && user.passwordHash.length > 0) {
+            throw new ValidationError(
+                "A password is already configured for this account. Use Change Password instead.",
+                409,
+                "PASSWORD_ALREADY_CONFIGURED"
+            );
+        }
+
+        if (typeof user.googleId !== "string" || !user.googleId.trim()) {
+            throw new ValidationError(
+                "No Google account is linked to this user.",
+                400,
+                "GOOGLE_NOT_CONNECTED"
+            );
+        }
+
+        if (user.googleId !== sub) {
+            throw new ValidationError(
+                "Google account does not match the currently signed-in account.",
+                403,
+                "GOOGLE_IDENTITY_MISMATCH"
+            );
+        }
+
+        return { verified: true };
+    };
+
+    const assertCanStartPasswordCreationReauth = async ({ userId }) => {
+        const user = await UserModel.findById(userId).select("+googleId +passwordHash").lean();
+        if (!user || user.status !== "active") {
+            throw new ValidationError("Authenticated user not found.", 401, "USER_NOT_FOUND");
+        }
+
+        if (typeof user.passwordHash === "string" && user.passwordHash.length > 0) {
+            throw new ValidationError(
+                "A password is already configured for this account. Use Change Password instead.",
+                409,
+                "PASSWORD_ALREADY_CONFIGURED"
+            );
+        }
+
+        if (typeof user.googleId !== "string" || !user.googleId.trim()) {
+            throw new ValidationError(
+                "No Google account is linked to this user.",
+                400,
+                "GOOGLE_NOT_CONNECTED"
+            );
+        }
+
+        return { allowed: true };
+    };
+
+    const createFirstPassword = async ({ userId, rawBody }) => {
+        const { newPassword } = validateCreatePasswordInput(rawBody);
+        const { bcryptSaltRounds } = getAuthConfig();
+        const now = nowFn();
+
+        const newPasswordHash = await bcryptLib.hash(newPassword, bcryptSaltRounds);
+
+        // Atomic guard prevents overwriting an existing password or racing concurrent requests
+        const updatedUser = await UserModel.findOneAndUpdate(
+            {
+                _id: userId,
+                status: "active",
+                passwordHash: { $exists: false },
+                googleId: { $type: "string" }
+            },
+            {
+                $set: {
+                    passwordHash: newPasswordHash,
+                    passwordChangedAt: now
+                },
+                $addToSet: {
+                    authProviders: "local"
+                },
+                $inc: {
+                    tokenVersion: 1
+                }
+            },
+            { returnDocument: "after" }
+        );
+
+        if (!updatedUser) {
+            const existing = await UserModel.findById(userId).select("+passwordHash +googleId").lean();
+            if (!existing || existing.status !== "active") {
+                throw new ValidationError("Authenticated user not found.", 401, "USER_NOT_FOUND");
+            }
+            if (typeof existing.passwordHash === "string" && existing.passwordHash.length > 0) {
+                throw new ValidationError(
+                    "A password is already configured for this account. Use Change Password instead.",
+                    409,
+                    "PASSWORD_ALREADY_CONFIGURED"
+                );
+            }
+            throw new ValidationError(
+                "Unable to create a password for this account.",
+                400,
+                "PASSWORD_CREATION_FAILED"
+            );
+        }
+
+        await RefreshTokenModel.updateMany(
+            { userId: updatedUser._id, revokedAt: null },
+            { $set: { revokedAt: now } }
+        );
+
+        return { passwordCreated: true };
+    };
+
+    const verifyCurrentPasswordForGoogleAction = async ({ userId, rawBody, action }) => {
+        const { currentPassword } = validateGooglePasswordConfirmInput(rawBody);
+        const user = await UserModel.findById(userId).select("+passwordHash +googleId").lean();
+
+        if (!user || user.status !== "active") {
+            throw new ValidationError("Authenticated user not found.", 401, "USER_NOT_FOUND");
+        }
+
+        const hasPassword = typeof user.passwordHash === "string" && user.passwordHash.length > 0;
+        const googleConnected = typeof user.googleId === "string" && user.googleId.trim().length > 0;
+
+        if (action === "connect" && googleConnected) {
+            throw new ValidationError(
+                "A Google account is already connected to your profile.",
+                409,
+                "GOOGLE_ALREADY_CONNECTED"
+            );
+        }
+
+        if (action === "disconnect") {
+            if (!googleConnected) {
+                throw new ValidationError(
+                    "No Google account is currently connected.",
+                    400,
+                    "GOOGLE_NOT_CONNECTED"
+                );
+            }
+            if (!hasPassword) {
+                throw new ValidationError(
+                    "Cannot disconnect Google because it is your only sign-in method. Create a password first.",
+                    400,
+                    "CANNOT_DISCONNECT_LAST_AUTH_METHOD"
+                );
+            }
+        }
+
+        if (!hasPassword) {
+            throw new ValidationError(
+                "A local password is required for this action.",
+                400,
+                "PASSWORD_NOT_CONFIGURED"
+            );
+        }
+
+        if (Buffer.byteLength(currentPassword, "utf8") > BCRYPT_MAX_PASSWORD_BYTES) {
+            throw new ValidationError(
+                "Current password is incorrect.",
+                401,
+                "INVALID_CURRENT_PASSWORD"
+            );
+        }
+
+        const matches = await bcryptLib.compare(currentPassword, user.passwordHash);
+        if (!matches) {
+            throw new ValidationError(
+                "Current password is incorrect.",
+                401,
+                "INVALID_CURRENT_PASSWORD"
+            );
+        }
+
+        return { verified: true };
+    };
+
+    const linkGoogleAccountToUser = async ({ userId, identity }) => {
+        const sub = typeof identity?.sub === "string" ? identity.sub.trim() : "";
+        const emailVerified = identity?.emailVerified === true;
+
+        if (!sub || !emailVerified) {
+            throw new ValidationError(
+                "A verified Google account is required to connect.",
+                403,
+                "GOOGLE_EMAIL_NOT_VERIFIED"
+            );
+        }
+
+        const existingWithGoogle = await UserModel.findOne({ googleId: sub }).select("+googleId").lean();
+        if (existingWithGoogle) {
+            if (String(existingWithGoogle._id) === String(userId)) {
+                throw new ValidationError(
+                    "This Google account is already connected to your profile.",
+                    409,
+                    "GOOGLE_ALREADY_CONNECTED"
+                );
+            }
+            throw new ValidationError(
+                "This Google account is already linked to another DeployMind account.",
+                409,
+                "GOOGLE_ACCOUNT_ALREADY_LINKED"
+            );
+        }
+
+        const safeAvatar = sanitizeGoogleAvatarUrl(identity?.picture);
+        let updatedUser;
+        try {
+            updatedUser = await UserModel.findOneAndUpdate(
+                {
+                    _id: userId,
+                    status: "active",
+                    googleId: { $exists: false }
+                },
+                {
+                    $set: {
+                        googleId: sub,
+                        isEmailVerified: true,
+                        ...(safeAvatar ? { avatar: safeAvatar } : {})
+                    },
+                    $addToSet: {
+                        authProviders: "google"
+                    }
+                },
+                { returnDocument: "after" }
+            )
+                .select("+passwordHash +googleId")
+                .lean();
+        } catch (error) {
+            if (error && error.code === 11000) {
+                throw new ValidationError(
+                    "This Google account is already linked to another DeployMind account.",
+                    409,
+                    "GOOGLE_ACCOUNT_ALREADY_LINKED"
+                );
+            }
+            throw error;
+        }
+
+        if (!updatedUser) {
+            const current = await UserModel.findById(userId).select("+googleId").lean();
+            if (!current || current.status !== "active") {
+                throw new ValidationError("Authenticated user not found.", 401, "USER_NOT_FOUND");
+            }
+            throw new ValidationError(
+                "A Google account is already connected to your profile.",
+                409,
+                "GOOGLE_ALREADY_CONNECTED"
+            );
+        }
+
+        return { user: formatFullProfile(updatedUser) };
+    };
+
+    const disconnectGoogleAccount = async ({ userId, rawBody }) => {
+        await verifyCurrentPasswordForGoogleAction({
+            userId,
+            rawBody,
+            action: "disconnect"
+        });
+
+        const updatedUser = await UserModel.findOneAndUpdate(
+            {
+                _id: userId,
+                status: "active",
+                passwordHash: { $type: "string" },
+                googleId: { $type: "string" }
+            },
+            {
+                $unset: { googleId: "" },
+                $pull: { authProviders: "google" }
+            },
+            { returnDocument: "after" }
+        )
+            .select("+passwordHash +googleId")
+            .lean();
+
+        if (!updatedUser) {
+            throw new ValidationError(
+                "Unable to disconnect Google account. Ensure a local password is configured.",
+                400,
+                "CANNOT_DISCONNECT_LAST_AUTH_METHOD"
+            );
+        }
+
+        return { user: formatFullProfile(updatedUser) };
+    };
+
     return {
         registerUserAccount,
         loginUserAccount,
+        authenticateWithGoogleIdentity,
         refreshUserSession,
         logoutCurrentSession,
         logoutAllSessions,
         getCurrentUserProfile,
         updateCurrentUserProfile,
         changeUserPassword,
+        assertCanStartPasswordCreationReauth,
+        verifyGoogleReauthForPasswordCreation,
+        createFirstPassword,
+        verifyCurrentPasswordForGoogleAction,
+        linkGoogleAccountToUser,
+        disconnectGoogleAccount,
         requestPasswordResetOtp,
         resendPasswordResetOtp,
         verifyPasswordResetOtp,
@@ -819,12 +1343,23 @@ const defaultAuthService = createAuthService();
 
 export const registerUserAccount = (rawBody) => defaultAuthService.registerUserAccount(rawBody);
 export const loginUserAccount = (rawBody, ctx) => defaultAuthService.loginUserAccount(rawBody, ctx);
+export const authenticateWithGoogleIdentity = (identity, ctx) =>
+    defaultAuthService.authenticateWithGoogleIdentity(identity, ctx);
 export const refreshUserSession = (ctx) => defaultAuthService.refreshUserSession(ctx);
 export const logoutCurrentSession = (ctx) => defaultAuthService.logoutCurrentSession(ctx);
 export const logoutAllSessions = (ctx) => defaultAuthService.logoutAllSessions(ctx);
 export const getCurrentUserProfile = (ctx) => defaultAuthService.getCurrentUserProfile(ctx);
 export const updateCurrentUserProfile = (ctx) => defaultAuthService.updateCurrentUserProfile(ctx);
 export const changeUserPassword = (ctx) => defaultAuthService.changeUserPassword(ctx);
+export const assertCanStartPasswordCreationReauth = (ctx) =>
+    defaultAuthService.assertCanStartPasswordCreationReauth(ctx);
+export const verifyGoogleReauthForPasswordCreation = (ctx) =>
+    defaultAuthService.verifyGoogleReauthForPasswordCreation(ctx);
+export const createFirstPassword = (ctx) => defaultAuthService.createFirstPassword(ctx);
+export const verifyCurrentPasswordForGoogleAction = (ctx) =>
+    defaultAuthService.verifyCurrentPasswordForGoogleAction(ctx);
+export const linkGoogleAccountToUser = (ctx) => defaultAuthService.linkGoogleAccountToUser(ctx);
+export const disconnectGoogleAccount = (ctx) => defaultAuthService.disconnectGoogleAccount(ctx);
 export const requestPasswordResetOtp = (rawBody) =>
     defaultAuthService.requestPasswordResetOtp(rawBody);
 export const resendPasswordResetOtp = (rawBody) =>

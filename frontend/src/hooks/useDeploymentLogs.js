@@ -2,8 +2,8 @@ import { useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from '@/hooks/useAuth'
 import {
-  getCloudflareDeploymentLogs,
-  getRenderDeploymentLogs,
+  getDeploymentLogs,
+  isValidDeploymentId,
 } from '@/services/deployment.service'
 
 const LOG_POLL_INTERVAL_MS = 4000
@@ -15,9 +15,6 @@ const createEmptyBucket = () => ({
   logs: [],
   seenIds: new Set(),
   lastSequence: 0,
-  lastTimestamp: null,
-  logsAvailable: null,
-  logsNote: null,
   finalFetchCompleted: false,
 })
 
@@ -47,37 +44,23 @@ const mergeLogsIntoBucket = (bucket, incoming) => {
   if (incoming.lastSequence > bucket.lastSequence) {
     bucket.lastSequence = incoming.lastSequence
   }
-  if (incoming.lastTimestamp) {
-    bucket.lastTimestamp = incoming.lastTimestamp
-  }
-  if (typeof incoming.logsAvailable === 'boolean') {
-    bucket.logsAvailable = incoming.logsAvailable
-  }
-  if (incoming.logsNote !== undefined) {
-    bucket.logsNote = incoming.logsNote
-  }
 
   return {
     logs: [...bucket.logs],
     lastSequence: bucket.lastSequence,
-    lastTimestamp: bucket.lastTimestamp,
-    logsAvailable: bucket.logsAvailable,
-    logsNote: bucket.logsNote,
   }
 }
 
 /**
- * Incrementally polls Render or Cloudflare Pages deployment logs via afterSequence.
- * - Scoped by userId, projectId, provider, targetId, and deployId.
- * - Deduplicates & orders chronologically; caps retained entries at MAX_RETAINED_LOGS.
- * - Fetches one final batch after deployment becomes terminal, then stops polling.
- * - Never marks deployment failed when log retrieval errors.
+ * Incrementally polls async deployment logs via
+ * GET /api/deployments/:deploymentId/logs?afterSequence=N.
+ * - Scoped by authenticated userId and deploymentId.
+ * - Deduplicates & orders chronologically by sequence.
+ * - Performs one final synchronization fetch after terminal status, then stops.
+ * - Never marks deployment failed when log fetching fails.
  */
 export const useDeploymentLogs = ({
-  projectId,
-  provider,
-  targetId,
-  deployId,
+  deploymentId,
   isTerminal = false,
   enabled = true,
 }) => {
@@ -86,8 +69,8 @@ export const useDeploymentLogs = ({
   const bucketsRef = useRef(new Map())
 
   const sessionKey =
-    userId && projectId && provider && targetId && deployId
-      ? `${userId}:${projectId}:${provider}:${targetId}:${deployId}`
+    userId && isValidDeploymentId(deploymentId)
+      ? `${userId}:${deploymentId.trim()}`
       : null
 
   const getBucket = (key) => {
@@ -97,34 +80,17 @@ export const useDeploymentLogs = ({
     return bucketsRef.current.get(key)
   }
 
-  const canPoll = Boolean(
-    enabled &&
-      isAuthenticated &&
-      sessionKey &&
-      (provider === 'render' || provider === 'cloudflare')
-  )
+  const canPoll = Boolean(enabled && isAuthenticated && sessionKey)
 
   return useQuery({
-    queryKey: [
-      'deployment-logs',
-      userId,
-      projectId ?? null,
-      provider ?? null,
-      targetId ?? null,
-      deployId ?? null,
-    ],
+    queryKey: ['deployment-logs', userId, deploymentId ?? null],
     queryFn: async ({ signal }) => {
       const bucket = getBucket(sessionKey)
-      const delta =
-        provider === 'render'
-          ? await getRenderDeploymentLogs(targetId, deployId, {
-              afterSequence: bucket.lastSequence,
-              signal,
-            })
-          : await getCloudflareDeploymentLogs(targetId, deployId, {
-              afterSequence: bucket.lastSequence,
-              signal,
-            })
+      const delta = await getDeploymentLogs(deploymentId, {
+        afterSequence: bucket.lastSequence,
+        limit: 100,
+        signal,
+      })
 
       const merged = mergeLogsIntoBucket(bucket, delta)
       if (isTerminal) {

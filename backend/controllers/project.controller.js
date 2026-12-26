@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { Project } from "../models/project.model.js";
+import { StagedUpload } from "../models/stagedUpload.model.js";
 import {
     ValidationError,
     isValidRepoName,
@@ -51,6 +52,18 @@ import { scanProjectFiles } from "../services/rule-based/projectScanner.service.
 import { detectPackageManager } from "../services/rule-based/packageManagerDetector.service.js";
 import { evaluateFrameworkRules } from "../services/rule-based/frameworkRules.registry.js";
 import { generateDeploymentConfig } from "../services/rule-based/configGenerator.service.js";
+import { createProjectFromStagedUpload } from "../services/projectCreation.service.js";
+import { validateBuildConfigInput } from "../utils/projectValidation.utils.js";
+import {
+    claimStagedUpload,
+    loadStagedUploadFiles,
+    markStagedUploadCommitPrepared,
+    markStagedUploadConsumed,
+    markStagedUploadFailed,
+    renewStagedUploadLease,
+    getStagedUploadStatus,
+    cancelStagedUpload
+} from "../services/stagedUpload.service.js";
 import * as defaultProjectService from "../services/project.service.js";
 
 /**
@@ -150,7 +163,8 @@ export const analyzeUploadedProject = createProjectAnalyzeHandler({
     defaultErrorCode: "PROJECT_ANALYSIS_FAILED",
     defaultErrorMessage: "Failed to analyze uploaded project.",
     includeProviderMetadata: true,
-    ruleBasedMode: true
+    ruleBasedMode: true,
+    stageUploads: true
 });
 
 export const createProjectController = (projectService = defaultProjectService) => {
@@ -359,10 +373,24 @@ export const {
 
 export const uploadProject = async (req, res) => {
     const startTime = Date.now();
+    const correlationId =
+        req.body?.operationId ||
+        (typeof req.get === "function" ? req.get("x-operation-id") : null) ||
+        crypto.randomUUID();
     const uploadDir = req.uploadContext ? req.uploadContext.uploadDir : null;
     const extractDir = req.uploadContext ? req.uploadContext.extractDir : null;
 
     let extractionCompleted = false;
+    let stagedUploadId =
+        req.body && typeof req.body.uploadId === "string"
+            ? req.body.uploadId.trim()
+            : null;
+    let stagedClaim = null;
+    let stagedOperationId = null;
+    let effectiveUploadDir = uploadDir;
+    let effectiveExtractDir = extractDir;
+    let stagedConsumed = false;
+    let retryToken = null;
     let projectRecord = null;
     let reservedProjectCreated = false;
     let repoResult = null;
@@ -379,13 +407,34 @@ export const uploadProject = async (req, res) => {
                 "AUTHENTICATION_REQUIRED"
             );
         }
+        console.log("[ProjectCreation]", JSON.stringify({
+            operationId: correlationId,
+            stage: "START",
+            elapsedMs: Date.now() - startTime
+        }));
 
-        if (!req.file) {
+        if (
+            stagedUploadId &&
+            req.file
+        ) {
             throw new ValidationError(
-                "Missing ZIP file. Upload a .zip archive under form field 'file'.",
+                "Ambiguous upload: send either uploadId or a multipart ZIP, not both.",
                 400,
-                "MISSING_ZIP_FILE"
+                "AMBIGUOUS_UPLOAD_REQUEST"
             );
+        }
+
+        if (!stagedUploadId && !req.file) {
+            return res.status(400).json({
+                success: false,
+                code: "MISSING_ZIP_FILE",
+                message: "Missing ZIP file. Upload a .zip archive under form field 'file'.",
+                uploadedZipFilename: null,
+                extractionStatus: "failed",
+                repositoryCreationStatus: "not_created",
+                uploadStatus: "failed",
+                durationMs: Date.now() - startTime
+            });
         }
 
         const rawName = req.body && typeof req.body.name === "string"
@@ -393,11 +442,16 @@ export const uploadProject = async (req, res) => {
             : "";
 
         if (!isValidRepoName(rawName)) {
-            throw new ValidationError(
-                "Invalid repository name. Use 1-100 letters, numbers, '.', '_' or '-' (cannot be '.', '..' or end with '.git').",
-                400,
-                "INVALID_REPOSITORY_NAME"
-            );
+            return res.status(400).json({
+                success: false,
+                code: "INVALID_REPOSITORY_NAME",
+                message: "Invalid repository name. Use 1-100 letters, numbers, '.', '_' or '-' (cannot be '.', '..' or end with '.git').",
+                uploadedZipFilename,
+                extractionStatus: "not_attempted",
+                repositoryCreationStatus: "not_created",
+                uploadStatus: "failed",
+                durationMs: Date.now() - startTime
+            });
         }
 
         const visibility = normalizeVisibility(req.body ? req.body.visibility : undefined);
@@ -407,13 +461,61 @@ export const uploadProject = async (req, res) => {
         const requestedProjectId = req.body && typeof req.body.projectId === "string" && req.body.projectId.trim()
             ? req.body.projectId.trim()
             : null;
-        const retryToken = (req.body && typeof req.body.retryToken === "string" && req.body.retryToken.trim())
+        retryToken = (req.body && typeof req.body.retryToken === "string" && req.body.retryToken.trim())
             || req.get("x-retry-token")
             || null;
 
-        // 1. Validate & extract ZIP before creating a project record or GitHub repository
-        const extraction = await extractAndValidateZip(req.file.path, extractDir);
-        extractionCompleted = true;
+        const submittedBuildConfig =
+            req.body && req.body.buildConfig !== undefined
+                ? validateBuildConfigInput(req.body.buildConfig)
+                : null;
+
+        let extraction = null;
+        let uploadedZipFilename = req.file ? req.file.originalname : null;
+
+        // 1. Staged upload: integrity-check and reuse already extracted validated files.
+        // Multipart requests retain the backward-compatible one-off extraction path.
+        if (stagedUploadId) {
+            console.log("[ProjectCreation]", JSON.stringify({
+                operationId: correlationId,
+                stage: "STAGING_CLAIM_ATTEMPT",
+                uploadId: stagedUploadId,
+                elapsedMs: Date.now() - startTime
+            }));
+            stagedClaim = await claimStagedUpload({
+                uploadId: stagedUploadId,
+                userId: req.user.id
+            });
+
+            if (stagedClaim.alreadyConsumed) {
+                if (stagedClaim.snapshot) {
+                    return res.status(200).json(stagedClaim.snapshot);
+                }
+                throw new ValidationError(
+                    "This staged upload was already consumed.",
+                    409,
+                    "STAGED_UPLOAD_ALREADY_CONSUMED"
+                );
+            }
+
+            stagedOperationId = stagedClaim.operationId;
+            const loaded = await loadStagedUploadFiles(stagedClaim.staged);
+            extraction = loaded;
+            effectiveUploadDir = loaded.uploadDir;
+            effectiveExtractDir = loaded.extractDir;
+            uploadedZipFilename = stagedClaim.staged.originalFilename;
+            extractionCompleted = true;
+            console.log("[ProjectCreation]", JSON.stringify({
+                operationId: correlationId,
+                stage: "INTEGRITY_VERIFIED",
+                fileCount: loaded.files.length,
+                elapsedMs: Date.now() - startTime
+            }));
+        } else {
+            // 1. Validate & extract ZIP before creating a project record or GitHub repository
+            extraction = await extractAndValidateZip(req.file.path, extractDir);
+            extractionCompleted = true;
+        }
 
         // 1b. Extract deterministic, zero-AI project metadata for future manual deployments
         const detectedMetadata = extractDeterministicProjectMetadata(extraction.files);
@@ -427,10 +529,17 @@ export const uploadProject = async (req, res) => {
             visibility,
             description,
             retryToken,
-            frameworkInfo: detectedMetadata
+            frameworkInfo: detectedMetadata,
+            buildConfig: submittedBuildConfig
         });
         projectRecord = reserved.project;
         reservedProjectCreated = reserved.created;
+        console.log("[ProjectCreation]", JSON.stringify({
+            operationId: correlationId,
+            stage: "PROJECT_RESERVED",
+            projectId: projectRecord.id,
+            elapsedMs: Date.now() - startTime
+        }));
 
         // 2b. Verify retryToken ownership binding before touching GitHub API
         if (retryToken) {
@@ -459,7 +568,20 @@ export const uploadProject = async (req, res) => {
         }
 
         // 3. Create a new repository or verify & reuse on controlled retry
-        repoResult = await prepareRepositoryForUpload(rawName, visibility, retryToken);
+        // Allow reuse when the authenticated user owns this incomplete project record with a stored repositoryId
+        const ownedRetryRepoId =
+            !retryToken &&
+            projectRecord &&
+            (projectRecord.status === "repo_created" || projectRecord.status === "upload_failed") &&
+            projectRecord.github?.repositoryId
+                ? projectRecord.github.repositoryId
+                : null;
+        repoResult = await prepareRepositoryForUpload(
+            rawName,
+            visibility,
+            retryToken,
+            { expectedRepositoryId: ownedRetryRepoId }
+        );
         console.log(
             repoResult.created
                 ? "[INFO] GitHub repository created successfully"
@@ -475,15 +597,91 @@ export const uploadProject = async (req, res) => {
             status: "repo_created"
         });
         repoPersisted = true;
+        console.log("[ProjectCreation]", JSON.stringify({
+            operationId: correlationId,
+            stage: "REPOSITORY_CREATED",
+            projectId: projectRecord.id,
+            repositoryId: repoResult.repositoryId,
+            elapsedMs: Date.now() - startTime
+        }));
 
         // 5. Upload extracted files in a single commit
-        const uploadResult = await uploadFilesToRepository(
-            repoResult.name,
-            extraction.files,
-            repoResult.defaultBranch,
-            "Initial project upload via DeployMind"
-        );
+        let uploadResult = null;
+        if (
+            stagedClaim &&
+            stagedClaim.staged.commitSha &&
+            stagedClaim.staged.projectId &&
+            String(stagedClaim.staged.projectId) === String(projectRecord.id)
+        ) {
+            uploadResult = {
+                commitSha: stagedClaim.staged.commitSha,
+                treeSha: stagedClaim.staged.treeSha || null,
+                branch: repoResult.defaultBranch || "main",
+                uploadedFilesCount: stagedClaim.staged.eligibleFileCount,
+                uploadedFiles: null
+            };
+            commitShaResult = uploadResult.commitSha;
+        } else {
+            console.log("[ProjectCreation]", JSON.stringify({
+                operationId: correlationId,
+                stage: "TRANSFER_STARTED",
+                projectId: projectRecord.id,
+                totalFiles: extraction.files.length,
+                elapsedMs: Date.now() - startTime
+            }));
+            if (stagedClaim && stagedOperationId) {
+                uploadResult = await createProjectFromStagedUpload({
+                    stagedUploadId,
+                    stagedUpload: stagedClaim.staged,
+                    userId: req.user.id,
+                    operationId: stagedOperationId,
+                    repoName: repoResult.name,
+                    defaultBranch: repoResult.defaultBranch,
+                    files: extraction.files,
+                    onProgress: ({ completedFiles, totalFiles, completedBytes, totalBytes }) => {
+                        console.log("[ProjectCreation]", JSON.stringify({
+                            operationId: stagedOperationId,
+                            stage: "TRANSFER_PROGRESS",
+                            completedFiles,
+                            totalFiles,
+                            completedBytes,
+                            totalBytes,
+                            elapsedMs: Date.now() - startTime
+                        }));
+                    }
+                });
+            } else {
+                uploadResult = await uploadFilesToRepository(
+                    repoResult.name,
+                    extraction.files,
+                    repoResult.defaultBranch,
+                    "Initial project upload via DeployMind",
+                    {
+                        operationId: stagedOperationId || null,
+                        onProgress: ({ completedFiles, totalFiles, completedBytes, totalBytes }) => {
+                            console.log("[ProjectCreation]", JSON.stringify({
+                                operationId: stagedOperationId || null,
+                                stage: "TRANSFER_PROGRESS",
+                                completedFiles,
+                                totalFiles,
+                                completedBytes,
+                                totalBytes,
+                                elapsedMs: Date.now() - startTime
+                            }));
+                        }
+                    }
+                );
+            }
+        }
         commitShaResult = uploadResult.commitSha;
+        if (stagedClaim && stagedOperationId) {
+            await markStagedUploadCommitPrepared({
+                staged: stagedClaim.staged,
+                operationId: stagedOperationId,
+                commitSha: uploadResult.commitSha,
+                treeSha: uploadResult.treeSha || null
+            });
+        }
 
         // 6. Save successful commit SHA and mark project active
         projectRecord = await defaultProjectService.persistGitHubCommit({
@@ -494,6 +692,13 @@ export const uploadProject = async (req, res) => {
             defaultBranch: uploadResult.branch,
             status: "active"
         });
+        console.log("[ProjectCreation]", JSON.stringify({
+            operationId: correlationId,
+            stage: "COMMIT_CREATED",
+            projectId: projectRecord.id,
+            commitSha: String(uploadResult.commitSha).slice(0, 12),
+            elapsedMs: Date.now() - startTime
+        }));
 
         // 6a. Persist Version 1 record atomically in project_versions
         let initialVersion = null;
@@ -509,11 +714,18 @@ export const uploadProject = async (req, res) => {
                 branch: uploadResult.branch,
                 source: "initial_upload",
                 versionMessage: "Initial upload via DeployMind",
-                uploadedZipFilename: req.file.originalname,
+                uploadedZipFilename,
                 uploadedFilesCount: uploadResult.uploadedFilesCount,
                 metadata: detectedMetadata
             });
             initialVersion = versionResult.version;
+            console.log("[ProjectCreation]", JSON.stringify({
+                operationId: correlationId,
+                stage: "VERSION_SAVED",
+                projectId: projectRecord.id,
+                versionNumber: initialVersion?.versionNumber || null,
+                elapsedMs: Date.now() - startTime
+            }));
         } catch (versionError) {
             console.warn(
                 "[Upload] Version 1 persistence skipped:",
@@ -554,7 +766,7 @@ export const uploadProject = async (req, res) => {
             success: true,
             projectId: projectRecord.id,
             projectName: repoResult.name,
-            uploadedZipFilename: req.file.originalname,
+            uploadedZipFilename,
             extractionStatus: "extracted",
             repositoryCreationStatus: repoResult.creationStatus,
             repositoryId: repoResult.repositoryId,
@@ -574,8 +786,60 @@ export const uploadProject = async (req, res) => {
             buildConfig: projectRecord.buildConfig || {},
             durationMs: Date.now() - startTime
         };
+
+        if (stagedClaim && stagedOperationId) {
+            stagedConsumed = true;
+            await markStagedUploadConsumed({
+                staged: stagedClaim.staged,
+                operationId: stagedOperationId,
+                projectId: projectRecord.id,
+                retryToken,
+                resultSnapshot: responseBody,
+                commitSha: commitShaResult,
+                treeSha: uploadResult?.treeSha || null
+            });
+            console.log("[ProjectCreation]", JSON.stringify({
+                operationId: correlationId,
+                stage: "STAGING_CONSUMED",
+                projectId: projectRecord.id,
+                elapsedMs: Date.now() - startTime
+            }));
+            console.log("[ProjectCreation]", JSON.stringify({
+                operationId: correlationId,
+                stage: "COMPLETED",
+                projectId: projectRecord.id,
+                elapsedMs: Date.now() - startTime
+            }));
+        }
     } catch (error) {
         const durationMs = Date.now() - startTime;
+        console.error("[ProjectCreation]", JSON.stringify({
+            operationId: correlationId,
+            stage: "FAILED",
+            projectId: projectRecord ? String(projectRecord.id) : null,
+            status: error?.status || null,
+            code: error?.code || "PROJECT_UPLOAD_FAILED",
+            elapsedMs: durationMs
+        }));
+
+        if (stagedClaim && stagedOperationId && !stagedConsumed) {
+            try {
+                await markStagedUploadFailed({
+                    staged: stagedClaim.staged,
+                    operationId: stagedOperationId,
+                    error,
+                    projectId: projectRecord ? projectRecord.id : null,
+                    retryToken:
+                        typeof retryToken === "string" && retryToken.trim()
+                            ? retryToken
+                            : null,
+                    commitSha: commitShaResult,
+                    treeSha: null
+                });
+            } catch {
+                // Preserve the original project creation error.
+            }
+        }
 
         // Clean up a brand-new empty reservation if GitHub repo creation never happened
         if (reservedProjectCreated && projectRecord && !repoResult) {
@@ -603,7 +867,7 @@ export const uploadProject = async (req, res) => {
                 }
             }
 
-            const retryToken = createRetryToken({
+            retryToken = createRetryToken({
                 org: repoResult.owner,
                 name: repoResult.name,
                 repositoryId: repoResult.repositoryId,
@@ -611,6 +875,22 @@ export const uploadProject = async (req, res) => {
                 userId: req.user ? req.user.id : null,
                 issuedAt: Date.now()
             });
+
+            if (stagedClaim && stagedOperationId && !stagedConsumed) {
+                try {
+                    await markStagedUploadFailed({
+                        staged: stagedClaim.staged,
+                        operationId: stagedOperationId,
+                        error,
+                        projectId: projectRecord ? projectRecord.id : null,
+                        retryToken,
+                        commitSha: commitShaResult,
+                        treeSha: null
+                    });
+                } catch {
+                    // Preserve the original preserved-repository response.
+                }
+            }
 
             responseStatus = error.status || 502;
             responseBody = {
@@ -621,7 +901,7 @@ export const uploadProject = async (req, res) => {
                     : `Repository "${repoResult.name}" was preserved, but source code upload failed: ${error.message}`,
                 projectId: projectRecord ? projectRecord.id : null,
                 projectName: repoResult.name,
-                uploadedZipFilename: req.file ? req.file.originalname : null,
+                uploadedZipFilename,
                 extractionStatus: extractionCompleted ? "extracted" : "failed",
                 repositoryCreationStatus: repoResult.creationStatus,
                 repositoryPreserved: true,
@@ -646,7 +926,7 @@ export const uploadProject = async (req, res) => {
                 success: false,
                 code: error.code || "PROJECT_UPLOAD_FAILED",
                 message: error.message || "Project upload failed.",
-                uploadedZipFilename: req.file ? req.file.originalname : null,
+                uploadedZipFilename,
                 extractionStatus: extractionCompleted ? "extracted" : "failed",
                 repositoryCreationStatus: "not_created",
                 uploadStatus: "failed",
@@ -658,10 +938,123 @@ export const uploadProject = async (req, res) => {
             }
         }
     } finally {
-        await cleanupPaths(uploadDir, extractDir);
+        if (!stagedUploadId || stagedConsumed) {
+            await cleanupPaths(
+                effectiveUploadDir || uploadDir,
+                effectiveExtractDir || extractDir
+            );
+        }
+    }
+};
+
+export const getProjectStagedUpload = async (req, res) => {
+    try {
+        const staged = await getStagedUploadStatus({
+            uploadId: req.params.uploadId,
+            userId: req.user.id
+        });
+        return res.status(200).json({
+            success: true,
+            stagedUpload: staged
+        });
+    } catch (error) {
+        const status = error.status || 500;
+        return res.status(status).json({
+            success: false,
+            code: error.code || "STAGED_UPLOAD_FAILED",
+            message: error.message || "Unable to retrieve staged upload."
+        });
+    }
+};
+
+export const cancelProjectStagedUpload = async (req, res) => {
+    try {
+        const staged = await cancelStagedUpload({
+            uploadId: req.params.uploadId,
+            userId: req.user.id
+        });
+        return res.status(200).json({
+            success: true,
+            stagedUpload: staged
+        });
+    } catch (error) {
+        const status = error.status || 500;
+        return res.status(status).json({
+            success: false,
+            code: error.code || "STAGED_UPLOAD_FAILED",
+            message: error.message || "Unable to cancel staged upload."
+        });
     }
 
     return res.status(responseStatus).json(responseBody);
+};
+
+export const retryProjectSourceUpload = async (req, res) => {
+    try {
+        const project = req.project;
+        if (!project || !project.id) {
+            throw new ValidationError("Project not found.", 404, "PROJECT_NOT_FOUND");
+        }
+        if (!["repo_created", "upload_failed"].includes(project.status)) {
+            throw new ValidationError(
+                "Source upload cannot be retried in this project state.",
+                409,
+                "SOURCE_UPLOAD_NOT_RETRYABLE"
+            );
+        }
+
+        const staged = await StagedUpload.findOne({
+            userId: req.user.id,
+            projectId: project._id || project.id
+        }).sort({ updatedAt: -1 }).lean();
+
+        if (!staged) {
+            throw new ValidationError(
+                "The temporary staged ZIP is unavailable. Upload the original ZIP again.",
+                409,
+                "SOURCE_UPLOAD_STAGING_EXPIRED"
+            );
+        }
+
+        if (staged.status === "consuming") {
+            const leaseValid =
+                staged.lockExpiresAt &&
+                new Date(staged.lockExpiresAt).getTime() > Date.now();
+            if (leaseValid) {
+                throw new ValidationError(
+                    "The original source upload is still being processed.",
+                    409,
+                    "STAGED_UPLOAD_IN_PROGRESS"
+                );
+            }
+        }
+
+        req.body = {
+            uploadId: staged.uploadId,
+            projectId: String(project.id),
+            name: project.name,
+            visibility: project.visibility === "public" ? "public" : "private",
+            description: project.description || "",
+            buildConfig: project.buildConfig || {},
+            retryToken: createRetryToken({
+                org: process.env.GITHUB_ORG,
+                name: project.github?.name || project.name,
+                repositoryId: project.github?.repositoryId || null,
+                projectId: String(project.id),
+                userId: String(req.user.id),
+                issuedAt: Date.now()
+            })
+        };
+
+        return uploadProject(req, res);
+    } catch (error) {
+        const status = error.status || 500;
+        return res.status(status).json({
+            success: false,
+            code: error.code || "SOURCE_UPLOAD_RETRY_FAILED",
+            message: error.message || "Unable to retry source upload."
+        });
+    }
 };
 
 const SOURCE_UPDATE_LEASE_MS = 5 * 60 * 1000;

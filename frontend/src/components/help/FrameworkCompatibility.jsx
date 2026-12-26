@@ -18,7 +18,7 @@ export const FrameworkCompatibility = ({
 
   return (
     <div className="space-y-5">
-      <header className="rounded-xl border border-blue-100 bg-blue-50/60 p-4">
+      <header className="rounded-xl border border-primary/20 bg-accent/50 p-4">
         <p className="text-sm leading-relaxed text-muted-foreground">
           {showCompatibility
             ? 'A technology can be detected without being publishable on every platform. Check that the selected host supports your project and that its build settings are correct.'
@@ -53,7 +53,7 @@ export const FrameworkCompatibility = ({
                 <tr
                   key={row.id}
                   id={row.id}
-                  className="scroll-mt-24 border-t border-border/80 odd:bg-white even:bg-background/50"
+                  className="scroll-mt-24 border-t border-border/80 odd:bg-card even:bg-background/50"
                 >
                   <th
                     scope="row"
@@ -70,7 +70,7 @@ export const FrameworkCompatibility = ({
                         <span
                           className={
                             compatible
-                              ? 'inline-flex items-center gap-1.5 font-medium text-emerald-800'
+                              ? 'inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400'
                               : 'inline-flex items-center gap-1.5 text-muted-foreground'
                           }
                         >
@@ -104,7 +104,7 @@ export const FrameworkCompatibility = ({
           return (
             <article
               key={provider.id}
-              className="min-w-0 rounded-xl border border-border bg-white p-4"
+              className="min-w-0 rounded-xl border border-border bg-card p-4"
             >
               <div className="flex items-center gap-3">
                 <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent text-primary">
@@ -133,7 +133,7 @@ export const FrameworkCompatibility = ({
         })}
       </div>
 
-      <details id="host-details" className="group scroll-mt-24 rounded-xl border border-border bg-white">
+      <details id="host-details" className="group scroll-mt-24 rounded-xl border border-border bg-card">
         <summary className="flex min-h-12 cursor-pointer list-none items-center gap-3 px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
           <span className="min-w-0 flex-1 text-sm font-medium text-foreground">
             How hosting and repository access work

@@ -28,7 +28,7 @@ export const SettingsNavigation = ({ activeTab, onTabChange }) => (
               className={cn(
                 'flex min-h-12 w-full min-w-0 items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-2.5 sm:px-3 sm:text-sm lg:min-h-11 lg:border-transparent',
                 isActive
-                  ? 'border-violet-200 bg-accent text-primary lg:border-violet-200'
+                  ? 'border-primary/25 bg-accent text-primary lg:border-primary/25'
                   : 'border-border bg-card text-muted-foreground'
               )}
             >

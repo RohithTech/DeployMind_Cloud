@@ -21,6 +21,34 @@ const sanitizePublicUser = (rawUser) => {
     ...(typeof rawUser.avatarUrl === 'string' && rawUser.avatarUrl.trim()
       ? { avatarUrl: rawUser.avatarUrl.trim() }
       : {}),
+    ...(typeof rawUser.isEmailVerified === 'boolean'
+      ? { isEmailVerified: rawUser.isEmailVerified }
+      : {}),
+    ...(Array.isArray(rawUser.authProviders)
+      ? {
+          authProviders: rawUser.authProviders.filter(
+            (provider) => provider === 'local' || provider === 'google'
+          ),
+        }
+      : {}),
+    ...(typeof rawUser.hasPassword === 'boolean'
+      ? { hasPassword: rawUser.hasPassword }
+      : {}),
+    ...(typeof rawUser.googleConnected === 'boolean'
+      ? { googleConnected: rawUser.googleConnected }
+      : {}),
+    ...(typeof rawUser.canChangePassword === 'boolean'
+      ? { canChangePassword: rawUser.canChangePassword }
+      : {}),
+    ...(typeof rawUser.canCreatePassword === 'boolean'
+      ? { canCreatePassword: rawUser.canCreatePassword }
+      : {}),
+    ...(typeof rawUser.canConnectGoogle === 'boolean'
+      ? { canConnectGoogle: rawUser.canConnectGoogle }
+      : {}),
+    ...(typeof rawUser.canDisconnectGoogle === 'boolean'
+      ? { canDisconnectGoogle: rawUser.canDisconnectGoogle }
+      : {}),
   }
 }
 

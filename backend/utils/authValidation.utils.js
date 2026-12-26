@@ -395,3 +395,43 @@ export const validateResetPasswordInput = (rawBody) => {
         newPassword
     };
 };
+
+export const validateCreatePasswordInput = (rawBody) => {
+    const body = ensurePlainObjectBody(rawBody);
+    assertAllowedFields(body, ["newPassword", "confirmPassword"]);
+
+    if (body.newPassword === undefined || body.confirmPassword === undefined) {
+        throw new ValidationError(
+            "newPassword and confirmPassword are required.",
+            400,
+            "MISSING_REQUIRED_FIELDS"
+        );
+    }
+
+    const newPassword = validatePasswordStrength(body.newPassword, { fieldName: "newPassword" });
+
+    if (typeof body.confirmPassword !== "string" || newPassword !== body.confirmPassword) {
+        throw new ValidationError(
+            "newPassword and confirmPassword do not match.",
+            400,
+            "PASSWORD_MISMATCH"
+        );
+    }
+
+    return { newPassword };
+};
+
+export const validateGooglePasswordConfirmInput = (rawBody) => {
+    const body = ensurePlainObjectBody(rawBody);
+    assertAllowedFields(body, ["currentPassword"]);
+
+    if (typeof body.currentPassword !== "string" || body.currentPassword.length === 0) {
+        throw new ValidationError(
+            "Current password is required to continue.",
+            400,
+            "MISSING_REQUIRED_FIELDS"
+        );
+    }
+
+    return { currentPassword: body.currentPassword };
+};

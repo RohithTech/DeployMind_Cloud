@@ -306,8 +306,8 @@ export const createProjectService = (deps = {}) => {
                 language: validated.language !== undefined ? validated.language : null,
                 projectType: validated.projectType !== undefined ? validated.projectType : null,
                 buildConfig: validated.buildConfig || {},
-                github: null,
-                providers: { render: null, cloudflare: null },
+                github: {},
+                providers: { render: {}, cloudflare: {} },
                 status: "active",
                 deletedAt: null
             });
@@ -1219,7 +1219,7 @@ export const createProjectService = (deps = {}) => {
                     expectedRepoUrl: existing.github?.repositoryUrl || null
                 });
                 results.render = outcome?.status === "already_deleted" ? "already_deleted" : "deleted";
-                clearedFields["providers.render"] = null;
+                clearedFields["providers.render"] = {};
             } catch (error) {
                 const uncertain = isUncertainProviderError(error);
                 results.render = uncertain ? "uncertain" : "failed";
@@ -1244,7 +1244,7 @@ export const createProjectService = (deps = {}) => {
                     expectedRepoName: existing.github?.name || null
                 });
                 results.cloudflare = outcome?.status === "already_deleted" ? "already_deleted" : "deleted";
-                clearedFields["providers.cloudflare"] = null;
+                clearedFields["providers.cloudflare"] = {};
             } catch (error) {
                 const uncertain = isUncertainProviderError(error);
                 results.cloudflare = uncertain ? "uncertain" : "failed";
@@ -1704,8 +1704,8 @@ export const createProjectService = (deps = {}) => {
                 language: initialMetadata.language || null,
                 projectType: initialMetadata.projectType || null,
                 buildConfig: buildConfigDoc,
-                github: null,
-                providers: { render: null, cloudflare: null },
+                github: {},
+                providers: { render: {}, cloudflare: {} },
                 status: "active",
                 deletedAt: null
             });
@@ -2048,7 +2048,7 @@ export const createProjectService = (deps = {}) => {
         const updated = await ProjectModel.findOneAndUpdate(
             filter,
             { $set: { status: "upload_failed" } },
-            { new: true }
+            { returnDocument: "after" }
         ).lean();
 
         return updated ? formatProjectResponse(updated) : null;
@@ -2119,7 +2119,7 @@ export const createProjectService = (deps = {}) => {
             // Set complete providers.render subdocument to avoid PathNotViable (code 28) on null
             setFields = isPlainObject(existingDoc.providers)
                 ? { "providers.render": renderSubdoc, ...metadataFields }
-                : { providers: { render: renderSubdoc, cloudflare: null }, ...metadataFields };
+                : { providers: { render: renderSubdoc, cloudflare: {} }, ...metadataFields };
 
             const updated = await ProjectModel.findOneAndUpdate(
                 filter,
@@ -2251,7 +2251,7 @@ export const createProjectService = (deps = {}) => {
             // Set complete providers.cloudflare subdocument to avoid PathNotViable (code 28) on null
             setFields = isPlainObject(existingDoc.providers)
                 ? { "providers.cloudflare": cloudflareSubdoc, ...metadataFields }
-                : { providers: { render: null, cloudflare: cloudflareSubdoc }, ...metadataFields };
+                : { providers: { render: {}, cloudflare: cloudflareSubdoc }, ...metadataFields };
 
             const updated = await ProjectModel.findOneAndUpdate(
                 filter,

@@ -75,7 +75,7 @@ const AccountSecurityGuide = () => (
       <article
         key={item.title}
         id={index === 0 ? 'account-sign-in' : undefined}
-        className="min-w-0 rounded-xl border border-border bg-white p-4"
+        className="min-w-0 rounded-xl border border-border bg-card p-4"
       >
         <h3 className="font-semibold text-foreground">{item.title}</h3>
         <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
@@ -89,7 +89,7 @@ const AccountSecurityGuide = () => (
                 asChild
                 variant="outline"
                 size="sm"
-                className="min-h-10 gap-1.5 bg-white"
+                className="min-h-10 gap-1.5"
               >
                 <Link to={link.to}>
                   <span>{link.label}</span>
@@ -135,25 +135,28 @@ export const HelpCenter = () => {
     <div className="mx-auto w-full max-w-[1440px] space-y-5 pb-3 sm:space-y-6">
       <section
         aria-labelledby="help-center-heading"
-        className="relative z-20 isolate flex min-h-44 items-center rounded-2xl border border-violet-100 bg-[linear-gradient(110deg,#f1eaff_0%,#f5f1ff_55%,#ece5ff_100%)] px-5 py-6 sm:min-h-48 sm:px-8 lg:px-9"
+        className="relative z-20 isolate flex min-h-40 items-center rounded-2xl border border-primary/20 bg-accent/60 px-5 py-6 sm:min-h-44 sm:px-8 lg:px-9"
       >
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 right-0 hidden w-[48%] items-center justify-center xl:flex"
+          className="pointer-events-none absolute inset-y-0 right-0 hidden w-[44%] items-center justify-center opacity-90 xl:flex"
         >
           <img
             src={helpBannerIllustration}
             alt=""
-            className="h-full max-h-48 w-full object-contain object-right"
+            className="h-full max-h-44 w-full object-contain object-right"
           />
         </div>
         <div className="relative z-10 w-full max-w-[560px]">
-          <h2
+          <h1
             id="help-center-heading"
-            className="text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl"
+            className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl"
           >
             How can we help?
-          </h2>
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Guides for uploading projects, configuring builds, and deploying to the cloud.
+          </p>
           <div className="mt-4 max-w-[540px]">
             <HelpSearch onSelectResult={openGuide} />
           </div>
@@ -222,7 +225,7 @@ export const HelpCenter = () => {
               <Button
                 type="button"
                 variant="outline"
-                className="min-h-11 shrink-0 gap-2 bg-white px-3"
+                className="min-h-11 shrink-0 gap-2 px-3"
               >
                 <X className="size-4" aria-hidden="true" />
                 <span>Close</span>

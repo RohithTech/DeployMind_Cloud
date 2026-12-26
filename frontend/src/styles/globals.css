@@ -17,6 +17,7 @@
   --color-popover-foreground: var(--popover-foreground);
   --color-navbar: var(--navbar);
   --color-navbar-foreground: var(--navbar-foreground);
+  --color-surface-elevated: var(--surface-elevated);
 
   --color-primary: var(--primary);
   --color-primary-hover: var(--primary-hover);
@@ -27,11 +28,14 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-brand-cyan: var(--brand-cyan);
 
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
 
@@ -65,8 +69,9 @@
 
 :root {
   --radius: 0.625rem;
+  color-scheme: light;
 
-  /* DeployMind Brand & Surface Tokens */
+  /* DeployMind Light Theme Tokens */
   --background: #f8fafc;
   --foreground: #0f172a;
   --card: #ffffff;
@@ -75,118 +80,138 @@
   --popover-foreground: #0f172a;
   --navbar: #ffffff;
   --navbar-foreground: #0f172a;
+  --surface-elevated: #f1f5f9;
 
-  /* Primary Accent (Violet) */
-  --primary: #6d28d9;
-  --primary-hover: #5b21b6;
+  /* Primary Brand Accent (Cloud Blue / Cyan) */
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
   --primary-foreground: #ffffff;
+  --brand-cyan: #0284c7;
 
   /* Neutral UI Surfaces */
   --secondary: #f1f5f9;
-  --secondary-foreground: #0f172a;
+  --secondary-foreground: #1e293b;
   --muted: #f1f5f9;
   --muted-foreground: #64748b;
-  --accent: #f5f3ff;
-  --accent-foreground: #5b21b6;
+  --accent: #eff6ff;
+  --accent-foreground: #1d4ed8;
 
   /* Semantic Status Tokens */
-  --success: #16a34a;
+  --success: #15803d;
   --success-foreground: #ffffff;
-  --warning: #d97706;
+  --warning: #b45309;
   --warning-foreground: #ffffff;
+  --info: #0284c7;
+  --info-foreground: #ffffff;
   --destructive: #dc2626;
   --destructive-foreground: #ffffff;
 
   /* Borders & Focus */
   --border: #e2e8f0;
   --input: #e2e8f0;
-  --ring: #6d28d9;
+  --ring: #2563eb;
 
-  /* Sidebar Tokens (reserved for Phase 2) */
-  --sidebar: #0f172a;
-  --sidebar-foreground: #e2e8f0;
-  --sidebar-primary: #6d28d9;
+  /* Sidebar Tokens */
+  --sidebar: #ffffff;
+  --sidebar-foreground: #475569;
+  --sidebar-primary: #2563eb;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #1e293b;
-  --sidebar-accent-foreground: #ffffff;
-  --sidebar-border: #1e293b;
-  --sidebar-ring: #6d28d9;
+  --sidebar-accent: #eff6ff;
+  --sidebar-accent-foreground: #1d4ed8;
+  --sidebar-border: #e2e8f0;
+  --sidebar-ring: #2563eb;
 
   /* Chart Palette */
-  --chart-1: #6d28d9;
-  --chart-2: #16a34a;
-  --chart-3: #d97706;
-  --chart-4: #2563eb;
+  --chart-1: #2563eb;
+  --chart-2: #15803d;
+  --chart-3: #b45309;
+  --chart-4: #0284c7;
   --chart-5: #dc2626;
 }
 
-/* Dark theme tokens (class-based, Tailwind CSS v4 compatible) */
+/* DeployMind Dark Theme Tokens (class-based, Tailwind CSS v4 compatible) */
 .dark {
   color-scheme: dark;
 
   --background: #09090b;
-  --foreground: #fafafa;
-  --card: #18181b;
-  --card-foreground: #fafafa;
-  --popover: #18181b;
-  --popover-foreground: #fafafa;
-  --navbar: #101014;
-  --navbar-foreground: #fafafa;
+  --foreground: #f4f4f5;
+  --card: #14161b;
+  --card-foreground: #f4f4f5;
+  --popover: #14161b;
+  --popover-foreground: #f4f4f5;
+  --navbar: #0f1014;
+  --navbar-foreground: #f4f4f5;
+  --surface-elevated: #1c1f26;
 
-  --primary: #8b5cf6;
-  --primary-hover: #7c3aed;
+  /* Primary Brand Accent (Blue / Cyan) */
+  --primary: #3b82f6;
+  --primary-hover: #2563eb;
   --primary-foreground: #ffffff;
+  --brand-cyan: #38bdf8;
 
-  --secondary: #222228;
-  --secondary-foreground: #fafafa;
-  --muted: #222228;
+  --secondary: #1c1f26;
+  --secondary-foreground: #e4e4e7;
+  --muted: #1c1f26;
   --muted-foreground: #a1a1aa;
-  --accent: #221c38;
-  --accent-foreground: #ddd6fe;
+  --accent: rgba(56, 189, 248, 0.12);
+  --accent-foreground: #7dd3fc;
 
   --success: #22c55e;
   --success-foreground: #052e16;
   --warning: #f59e0b;
   --warning-foreground: #451a03;
+  --info: #38bdf8;
+  --info-foreground: #082f49;
   --destructive: #ef4444;
   --destructive-foreground: #fef2f2;
 
-  --border: #2a2a30;
-  --input: #2a2a30;
-  --ring: #8b5cf6;
+  --border: #272b33;
+  --input: #181b21;
+  --ring: #3b82f6;
 
-  --sidebar: #101014;
-  --sidebar-foreground: #e4e4e7;
-  --sidebar-primary: #8b5cf6;
+  --sidebar: #0f1014;
+  --sidebar-foreground: #a1a1aa;
+  --sidebar-primary: #3b82f6;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #1e1e26;
-  --sidebar-accent-foreground: #fafafa;
-  --sidebar-border: #2a2a30;
-  --sidebar-ring: #8b5cf6;
+  --sidebar-accent: rgba(59, 130, 246, 0.14);
+  --sidebar-accent-foreground: #93c5fd;
+  --sidebar-border: #1f232b;
+  --sidebar-ring: #3b82f6;
+
+  --chart-1: #3b82f6;
+  --chart-2: #22c55e;
+  --chart-3: #f59e0b;
+  --chart-4: #38bdf8;
+  --chart-5: #ef4444;
 }
 
-/* Harmonize existing light-only utility surfaces inside dark mode */
-.dark .bg-white {
+/* Dark-mode safety layer for any legacy utility surfaces across pages */
+.dark .bg-white,
+.dark .bg-white\/80,
+.dark .bg-white\/90 {
   background-color: var(--card) !important;
 }
 .dark .hover\:bg-white:hover {
-  background-color: var(--secondary) !important;
+  background-color: var(--surface-elevated) !important;
 }
+
+/* Semantic Status Surfaces (Dark Mode) */
 .dark .bg-emerald-50,
 .dark .bg-emerald-50\/70,
 .dark .bg-emerald-50\/80 {
-  background-color: rgba(16, 185, 129, 0.12) !important;
+  background-color: rgba(34, 197, 94, 0.12) !important;
 }
 .dark .border-emerald-200,
 .dark .border-emerald-300 {
-  border-color: rgba(16, 185, 129, 0.35) !important;
+  border-color: rgba(34, 197, 94, 0.32) !important;
 }
 .dark .text-emerald-950,
 .dark .text-emerald-900,
 .dark .text-emerald-800,
 .dark .text-emerald-900\/85 {
-  color: #a7f3d0 !important;
+  color: #86efac !important;
 }
+
 .dark .bg-amber-50,
 .dark .bg-amber-50\/70,
 .dark .bg-amber-50\/80 {
@@ -194,7 +219,7 @@
 }
 .dark .border-amber-200,
 .dark .border-amber-300 {
-  border-color: rgba(245, 158, 11, 0.35) !important;
+  border-color: rgba(245, 158, 11, 0.32) !important;
 }
 .dark .text-amber-950,
 .dark .text-amber-900,
@@ -202,43 +227,57 @@
 .dark .text-amber-900\/85,
 .dark .text-amber-900\/90,
 .dark .text-amber-700 {
-  color: #fde68a !important;
+  color: #fcd34d !important;
 }
+
 .dark .bg-blue-50,
 .dark .bg-blue-50\/70,
 .dark .bg-blue-50\/80 {
-  background-color: rgba(59, 130, 246, 0.12) !important;
+  background-color: rgba(59, 130, 246, 0.14) !important;
 }
 .dark .border-blue-200,
 .dark .border-blue-300 {
-  border-color: rgba(59, 130, 246, 0.35) !important;
+  border-color: rgba(59, 130, 246, 0.34) !important;
 }
 .dark .text-blue-950,
 .dark .text-blue-900,
-.dark .text-blue-900\/85 {
-  color: #bfdbfe !important;
+.dark .text-blue-900\/85,
+.dark .text-blue-800 {
+  color: #93c5fd !important;
 }
+
 .dark .bg-red-50,
 .dark .bg-red-50\/50,
 .dark .bg-red-50\/70 {
   background-color: rgba(239, 68, 68, 0.12) !important;
 }
 .dark .border-red-200 {
-  border-color: rgba(239, 68, 68, 0.35) !important;
+  border-color: rgba(239, 68, 68, 0.34) !important;
 }
 .dark .text-red-950,
-.dark .text-red-900 {
-  color: #fecaca !important;
+.dark .text-red-900,
+.dark .text-red-800 {
+  color: #fca5a5 !important;
 }
+
+/* Harmonize any remaining legacy violet utility classes to restrained blue tokens in dark mode */
+.dark .border-violet-100,
 .dark .border-violet-200,
 .dark .border-violet-200\/80,
 .dark .border-violet-300 {
-  border-color: rgba(139, 92, 246, 0.38) !important;
+  border-color: rgba(59, 130, 246, 0.28) !important;
 }
 .dark .bg-violet-50,
+.dark .bg-violet-50\/70,
+.dark .bg-violet-50\/80,
 .dark .bg-violet-100,
 .dark .bg-violet-100\/70 {
-  background-color: rgba(139, 92, 246, 0.18) !important;
+  background-color: rgba(59, 130, 246, 0.14) !important;
+}
+.dark .text-violet-800,
+.dark .text-violet-700,
+.dark .text-violet-600 {
+  color: #93c5fd !important;
 }
 
 @layer base {
@@ -248,7 +287,6 @@
 
   html {
     @apply font-sans antialiased;
-    color-scheme: light;
   }
 
   body {
@@ -256,6 +294,7 @@
     margin: 0;
     min-height: 100vh;
     min-height: 100dvh;
+    overflow-x: clip;
   }
 
   button:not(:disabled),

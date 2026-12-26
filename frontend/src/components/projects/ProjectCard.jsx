@@ -49,7 +49,13 @@ export const ProjectCard = ({
   const eligibility = getProjectDeployEligibility(project)
 
   return (
-    <article className="flex h-full flex-col justify-between space-y-3.5 rounded-xl border border-border bg-card p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+    <article
+      className={
+        project.isPinned
+          ? 'flex h-full flex-col justify-between space-y-3.5 rounded-xl border border-primary/35 bg-card p-4 shadow-sm transition-colors hover:border-primary/55'
+          : 'flex h-full flex-col justify-between space-y-3.5 rounded-xl border border-border bg-card p-4 shadow-sm transition-colors hover:border-border/90'
+      }
+    >
       <div className="space-y-3.5">
         <div className="flex items-start justify-between gap-2.5">
           <div className="flex min-w-0 items-center gap-3">
@@ -71,7 +77,7 @@ export const ProjectCard = ({
                     <span>{project.name}</span>
                     {Number.isInteger(project.latestVersionNumber) &&
                     project.latestVersionNumber > 0 ? (
-                      <span className="shrink-0 rounded-full border border-violet-200 bg-accent/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-primary">
+                      <span className="shrink-0 rounded-full border border-primary/25 bg-accent/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-primary">
                         v{project.latestVersionNumber}
                       </span>
                     ) : null}
@@ -114,6 +120,12 @@ export const ProjectCard = ({
             onDeleteProject={onDeleteProject}
           />
         </div>
+
+        {project.description ? (
+          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+            {project.description}
+          </p>
+        ) : null}
 
         <dl className="grid grid-cols-2 gap-x-3 gap-y-2.5 border-t border-border/70 pt-3 text-xs">
           <div>
@@ -165,38 +177,51 @@ export const ProjectCard = ({
         </dl>
       </div>
 
-      {/* Prominent touch-friendly primary action */}
-      <div className="pt-1">
+      {/* Prominent touch-friendly primary actions */}
+      <div className="flex items-center gap-2 pt-1">
         {eligibility.canDeploy ? (
           <Button
             variant="outline"
             size="lg"
             asChild
-            className="h-10 w-full justify-center gap-1.5 border-violet-200 bg-white text-primary hover:bg-accent hover:text-primary-hover"
+            className="h-9 flex-1 justify-center gap-1.5 border-primary/30 bg-card text-primary hover:bg-accent hover:text-primary-hover"
           >
             <Link to={`/projects/${encodeURIComponent(project.id)}/deploy`}>
-              <Rocket className="size-4" aria-hidden="true" />
+              <Rocket className="size-3.5" aria-hidden="true" />
               <span>Deploy</span>
             </Link>
           </Button>
         ) : (
-          <div className="space-y-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="lg"
-              disabled
-              className="h-10 w-full justify-center"
-            >
-              {eligibility.label}
-            </Button>
-            {eligibility.reason ? (
-              <p className="text-center text-[11px] text-muted-foreground">
-                {eligibility.reason}
-              </p>
-            ) : null}
-          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="lg"
+            disabled
+            title={eligibility.reason || undefined}
+            className="h-9 flex-1 justify-center"
+          >
+            {eligibility.label}
+          </Button>
         )}
+
+        {project.websiteUrl ? (
+          <Button
+            variant="outline"
+            size="icon"
+            asChild
+            aria-label={`Open live website for ${project.name}`}
+            title="Open live website"
+            className="size-9 shrink-0"
+          >
+            <a
+              href={project.websiteUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <ExternalLink className="size-3.5" aria-hidden="true" />
+            </a>
+          </Button>
+        ) : null}
       </div>
     </article>
   )

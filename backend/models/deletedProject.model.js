@@ -254,6 +254,32 @@ const deletedProjectSchema = new mongoose.Schema(
             default: null,
             trim: true,
             maxlength: 500
+        },
+        versionSummary: {
+            type: new mongoose.Schema(
+                {
+                    totalVersions: {
+                        type: Number,
+                        default: 0,
+                        min: 0
+                    },
+                    latestVersionNumber: {
+                        type: Number,
+                        default: 0,
+                        min: 0
+                    },
+                    latestVersionCreatedAt: {
+                        type: Date,
+                        default: null
+                    },
+                    versionHistoryRemovedAt: {
+                        type: Date,
+                        default: null
+                    }
+                },
+                { _id: false }
+            ),
+            default: null
         }
     },
     {

@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FolderKanban,
   GitBranch,
+  LayoutDashboard,
   Loader2,
   RefreshCw,
 } from 'lucide-react'
@@ -204,7 +205,7 @@ export const ProjectCreatedSuccess = ({
               size="sm"
               disabled={isRetryingConfig}
               onClick={onRetryConfigSave}
-              className="h-9 shrink-0 gap-1.5 border-amber-300 bg-white text-amber-900 hover:bg-amber-50"
+              className="h-9 shrink-0 gap-1.5 border-amber-300 bg-card text-amber-900 hover:bg-amber-50 dark:text-amber-200 dark:hover:bg-amber-950/40"
             >
               {isRetryingConfig ? (
                 <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -226,9 +227,27 @@ export const ProjectCreatedSuccess = ({
             asChild
             className="h-10 gap-1.5"
           >
-            <Link to="/projects">
+            <Link to="/dashboard">
+              <LayoutDashboard className="size-4" aria-hidden="true" />
+              <span>Dashboard</span>
+            </Link>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="lg"
+            asChild
+            className="h-10 gap-1.5"
+          >
+            <Link
+              to={
+                project?.projectId
+                  ? `/projects/${encodeURIComponent(project.projectId)}`
+                  : '/projects'
+              }
+            >
               <FolderKanban className="size-4 text-primary" aria-hidden="true" />
-              <span>View My Projects</span>
+              <span>View Project</span>
             </Link>
           </Button>
 
@@ -241,7 +260,7 @@ export const ProjectCreatedSuccess = ({
             >
               <a href={safeRepoUrl} target="_blank" rel="noopener noreferrer">
                 <GitBranch className="size-4" aria-hidden="true" />
-                <span>Open GitHub</span>
+                <span>GitHub</span>
                 <ExternalLink className="size-3.5" aria-hidden="true" />
               </a>
             </Button>

@@ -16,21 +16,19 @@ import { cn } from '@/lib/utils'
 import { normalizeDeploymentStatus } from '@/services/deployment.service'
 import { PROVIDER_DEFINITIONS } from '@/utils/providerCompatibility'
 
-const PUBLISH_STAGES = [
-  { id: 'preparing', label: 'Preparing your project' },
-  { id: 'building', label: 'Building your website' },
-  { id: 'publishing', label: 'Publishing your website' },
-  { id: 'ready', label: 'Website ready' },
+// Maps strictly to backend states:
+// 0 = pending_enqueue | queued
+// 1 = preparing
+// 2 = building
+// 3 = deploying
+// 4 = live
+const DEPLOYMENT_STAGES = [
+  { id: 'queued', label: 'Queued' },
+  { id: 'preparing', label: 'Preparing deployment' },
+  { id: 'building', label: 'Provider build' },
+  { id: 'deploying', label: 'Finalizing' },
+  { id: 'live', label: 'Live' },
 ]
-
-// Maps backend stageIndex (-1..4) honestly without inventing completed stages
-const mapToUserStageIndex = (stageIndex) => {
-  if (typeof stageIndex !== 'number' || stageIndex < 0) return -1
-  if (stageIndex <= 1) return 0
-  if (stageIndex === 2) return 1
-  if (stageIndex === 3) return 2
-  return 3
-}
 
 const formatElapsed = (seconds) => {
   const safe = Math.max(0, Math.floor(seconds))
@@ -46,26 +44,35 @@ export const DeploymentProgress = ({
   isPolling = false,
   pollError = null,
   logsState = null,
-  previousAttempts = [],
   onRetryStatusCheck,
 }) => {
   const prefersReducedMotion = useReducedMotion()
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [techOpen, setTechOpen] = useState(false)
 
+  const referenceStart = deployment?.startedAt
+    ? new Date(deployment.startedAt).getTime()
+    : deployment?.queuedAt
+      ? new Date(deployment.queuedAt).getTime()
+      : deployment?.createdAt
+        ? new Date(deployment.createdAt).getTime()
+        : startedAt
+
   useEffect(() => {
-    if (!startedAt) return undefined
+    if (!referenceStart || !Number.isFinite(referenceStart)) return undefined
     const tick = () => {
-      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)))
+      setElapsedSeconds(
+        Math.max(0, Math.floor((Date.now() - referenceStart) / 1000))
+      )
     }
     tick()
     const timer = window.setInterval(tick, 1000)
     return () => window.clearInterval(timer)
-  }, [startedAt])
+  }, [referenceStart])
 
   const normalized = normalizeDeploymentStatus(deployment?.status)
-  const userStageIndex = mapToUserStageIndex(normalized.stageIndex)
-  const hasDetailedStage = userStageIndex >= 0
+  const stageIndex = normalized.stageIndex
+  const hasDetailedStage = stageIndex >= 0
   const providerMeta = PROVIDER_DEFINITIONS.find(
     (p) => p.id === deployment?.provider
   )
@@ -82,35 +89,46 @@ export const DeploymentProgress = ({
       }
       className="space-y-5"
     >
-      <section className="rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-7">
-        {/* Status header (aria-live scoped here only so log lines aren't announced) */}
+      <section className="rounded-xl border border-border bg-card p-5 shadow-sm sm:p-7">
         <div
           aria-live="polite"
           aria-busy={!normalized.isTerminal}
           className="flex flex-wrap items-start justify-between gap-4"
         >
           <div className="flex min-w-0 items-start gap-3.5">
-            <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-accent text-primary ring-1 ring-violet-200/80">
+            <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-accent text-primary ring-1 ring-primary/20">
               <Loader2 className="size-5 animate-spin" aria-hidden="true" />
             </div>
 
             <div className="min-w-0">
               <h3 className="text-lg font-semibold text-foreground">
-                We&apos;re preparing to publish your website
+                {normalized.stageIndex === 0
+                  ? 'Deployment queued'
+                  : normalized.stageIndex === 1
+                    ? 'Preparing cloud deployment'
+                    : normalized.stageIndex === 2
+                      ? 'Building on hosting provider'
+                      : normalized.stageIndex === 3
+                        ? 'Finalizing live website'
+                        : 'Processing deployment'}
               </h3>
               <p className="mt-0.5 text-sm text-muted-foreground">
-                {providerMeta?.name || deployment?.provider || 'Hosting platform'}{' '}
+                {providerMeta?.name || deployment?.provider || 'Cloud provider'}
                 {project?.detectedFramework
-                  ? `· ${project.detectedFramework}`
+                  ? ` · ${project.detectedFramework}`
                   : ''}
-                {' · '}Publishing may take a few minutes.
+                {deployment?.versionNumber
+                  ? ` · v${deployment.versionNumber}`
+                  : ''}
+                {' · '}You can safely refresh or close this page — deployment
+                continues in the background.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
             <DeploymentStatusBadge status={deployment?.status} />
-            {startedAt ? (
+            {referenceStart ? (
               <span className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground tabular-nums">
                 <Clock className="size-3.5" aria-hidden="true" />
                 <span>{formatElapsed(elapsedSeconds)}</span>
@@ -119,7 +137,7 @@ export const DeploymentProgress = ({
           </div>
         </div>
 
-        {/* Honest indeterminate progress bar (no fabricated %) */}
+        {/* Honest indeterminate progress bar — no invented percentages */}
         <div className="mt-6 space-y-1.5">
           <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
             <motion.div
@@ -136,8 +154,9 @@ export const DeploymentProgress = ({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>
               {hasDetailedStage
-                ? PUBLISH_STAGES[userStageIndex].label
-                : 'Publishing your website...'}
+                ? DEPLOYMENT_STAGES[Math.min(stageIndex, DEPLOYMENT_STAGES.length - 1)]
+                    .label
+                : 'Waiting for status update'}
             </span>
             <span>
               {isPolling ? 'Checking status...' : 'Updates automatically'}
@@ -145,27 +164,26 @@ export const DeploymentProgress = ({
           </div>
         </div>
 
-        {/* Responsive stage timeline: stacked on narrow/tablet screens, horizontal on lg+ */}
+        {/* 5-stage honest timeline */}
         {hasDetailedStage ? (
           <ol
-            aria-label="Publishing progress stages"
-            className="mt-6 flex flex-col gap-2 lg:grid lg:grid-cols-4 lg:gap-3"
+            aria-label="Deployment progress stages"
+            className="mt-6 flex flex-col gap-2 lg:grid lg:grid-cols-5 lg:gap-2.5"
           >
-            {PUBLISH_STAGES.map((stage, index) => {
+            {DEPLOYMENT_STAGES.map((stage, index) => {
               const isCompleted =
-                userStageIndex > index ||
-                (normalized.isSuccess && index === PUBLISH_STAGES.length - 1)
-              const isActive =
-                userStageIndex === index && !normalized.isTerminal
+                stageIndex > index ||
+                (normalized.isSuccess && index === DEPLOYMENT_STAGES.length - 1)
+              const isActive = stageIndex === index && !normalized.isTerminal
 
               return (
                 <li
                   key={stage.id}
                   aria-current={isActive ? 'step' : undefined}
                   className={cn(
-                    'flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs',
+                    'flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs',
                     isCompleted
-                      ? 'border-emerald-200 bg-emerald-50/60 text-emerald-900'
+                      ? 'border-emerald-200 bg-emerald-50/60 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200'
                       : isActive
                         ? 'border-primary/60 bg-accent/60 font-medium text-primary'
                         : 'border-border/70 bg-background/50 text-muted-foreground'
@@ -184,7 +202,7 @@ export const DeploymentProgress = ({
                   ) : (
                     <span
                       aria-hidden="true"
-                      className="flex size-4 shrink-0 items-center justify-center rounded-full border border-border bg-white text-[10px] font-semibold"
+                      className="flex size-4 shrink-0 items-center justify-center rounded-full border border-border bg-card text-[10px] font-semibold"
                     >
                       {index + 1}
                     </span>
@@ -194,30 +212,25 @@ export const DeploymentProgress = ({
               )
             })}
           </ol>
-        ) : (
-          <p className="mt-5 rounded-lg border border-border/70 bg-background/60 px-3.5 py-2.5 text-xs text-muted-foreground">
-            Waiting for detailed stage updates from the hosting platform.
-          </p>
-        )}
+        ) : null}
 
-        {/* Monitoring temporary failure alert (never triggers another deploy!) */}
         {pollError ? (
           <div
             role="alert"
-            className="mt-5 flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/75 p-4 sm:flex-row sm:items-center sm:justify-between"
+            className="mt-5 flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/75 p-4 dark:border-amber-900/60 dark:bg-amber-950/40 sm:flex-row sm:items-center sm:justify-between"
           >
             <div className="flex min-w-0 items-start gap-2.5">
               <AlertTriangle
-                className="mt-0.5 size-4 shrink-0 text-amber-700"
+                className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400"
                 aria-hidden="true"
               />
               <div className="min-w-0 text-xs">
-                <p className="font-semibold text-amber-900">
-                  We cannot check progress right now
+                <p className="font-semibold text-amber-900 dark:text-amber-200">
+                  Temporary status check error
                 </p>
-                <p className="mt-0.5 leading-relaxed text-amber-800">
-                  Your website may still be publishing. No new deployment was
-                  started.
+                <p className="mt-0.5 leading-relaxed text-amber-800 dark:text-amber-300/90">
+                  Your deployment may still be running in the background. No new
+                  deployment was started.
                 </p>
               </div>
             </div>
@@ -228,19 +241,13 @@ export const DeploymentProgress = ({
                 variant="outline"
                 size="sm"
                 onClick={onRetryStatusCheck}
-                className="h-9 shrink-0 gap-1.5 border-amber-300 bg-white text-amber-900 hover:bg-amber-50"
+                className="h-9 shrink-0 gap-1.5"
               >
                 <RefreshCw className="size-3.5" aria-hidden="true" />
-                <span>Check Status Again</span>
+                <span>Check Status</span>
               </Button>
             ) : null}
           </div>
-        ) : null}
-
-        {previousAttempts.length > 0 ? (
-          <p className="mt-4 text-xs text-muted-foreground">
-            Retry attempt #{previousAttempts.length + 1}
-          </p>
         ) : null}
 
         {/* Expandable technical details */}
@@ -252,7 +259,7 @@ export const DeploymentProgress = ({
             aria-controls="deploy-progress-tech-details"
             className="flex w-full items-center justify-between gap-2 rounded-lg py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <span>View technical details</span>
+            <span>Technical details</span>
             <ChevronDown
               className={cn(
                 'size-4 shrink-0 transition-transform duration-150',
@@ -269,24 +276,22 @@ export const DeploymentProgress = ({
             >
               <div className="min-w-0">
                 <dt className="text-muted-foreground">Deployment ID</dt>
-                <dd
-                  className="mt-0.5 break-all font-mono text-foreground"
-                >
-                  {deployment?.deployId || '—'}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="text-muted-foreground">Provider target</dt>
-                <dd
-                  className="mt-0.5 break-all font-mono text-foreground"
-                >
-                  {deployment?.targetId || '—'}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="text-muted-foreground">Raw status</dt>
                 <dd className="mt-0.5 break-all font-mono text-foreground">
-                  {deployment?.rawStatus || deployment?.status || '—'}
+                  {deployment?.deploymentId || '—'}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-muted-foreground">Commit SHA</dt>
+                <dd className="mt-0.5 break-all font-mono text-foreground">
+                  {deployment?.commitSha
+                    ? String(deployment.commitSha).slice(0, 7)
+                    : '—'}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-muted-foreground">Provider status</dt>
+                <dd className="mt-0.5 break-all font-mono text-foreground">
+                  {deployment?.providerStatus || deployment?.status || '—'}
                 </dd>
               </div>
               <div className="min-w-0">
@@ -312,13 +317,12 @@ export const DeploymentProgress = ({
         <DeploymentLogs
           logs={logsState.logs || []}
           lastSequence={logsState.lastSequence || 0}
-          logsAvailable={logsState.logsAvailable}
-          logsNote={logsState.logsNote}
           isFetching={logsState.isFetching}
+          isLoading={logsState.isLoading}
           error={logsState.error}
-          projectName={project?.name || deployment?.projectName || 'deployment'}
-          deployId={deployment?.deployId || null}
-          defaultExpanded={false}
+          projectName={project?.name || 'deployment'}
+          deployId={deployment?.deploymentId || null}
+          defaultExpanded
         />
       ) : null}
     </motion.div>

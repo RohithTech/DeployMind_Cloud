@@ -1,9 +1,25 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 
 const GITHUB_API = "https://api.github.com";
 const GITHUB_API_VERSION = "2026-03-10";
-const REQUEST_TIMEOUT_MS = 15000;
+const REQUEST_TIMEOUT_MS =
+    Number(process.env.GITHUB_API_TIMEOUT_MS) > 0
+        ? Number(process.env.GITHUB_API_TIMEOUT_MS)
+        : 30000;
+const TRANSFER_TIMEOUT_MS =
+    Number(process.env.GITHUB_TRANSFER_TIMEOUT_MS) > 0
+        ? Number(process.env.GITHUB_TRANSFER_TIMEOUT_MS)
+        : 180000;
+const BLOB_CONCURRENCY =
+    Number(process.env.GITHUB_BLOB_CONCURRENCY) > 0
+        ? Math.min(Number(process.env.GITHUB_BLOB_CONCURRENCY), 10)
+        : 4;
 const RETRY_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+const logGitHubUploadStage = (stage, data = {}) => {
+    console.log("[GitHubUpload]", JSON.stringify({ stage, ...data }));
+};
 
 export class GitHubServiceError extends Error {
     constructor(message, status = 500, code = "GITHUB_ERROR", details = undefined) {
@@ -105,7 +121,12 @@ const classifyGitHubError = (status, data, headers) => {
     return new GitHubServiceError(rawMessage, status, "GITHUB_API_ERROR");
 };
 
-const githubRequestWithMeta = async (endpoint, method = "GET", body = undefined) => {
+const githubRequestWithMeta = async (
+    endpoint,
+    method = "GET",
+    body = undefined,
+    { timeoutMs = REQUEST_TIMEOUT_MS } = {}
+) => {
     const { token } = getGitHubConfig();
 
     let response;
@@ -120,14 +141,15 @@ const githubRequestWithMeta = async (endpoint, method = "GET", body = undefined)
                 "X-GitHub-Api-Version": GITHUB_API_VERSION
             },
             body: body ? JSON.stringify(body) : undefined,
-            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+            signal: AbortSignal.timeout(timeoutMs)
         });
     } catch (err) {
         if (err && (err.name === "TimeoutError" || err.name === "AbortError")) {
             throw new GitHubServiceError(
                 "GitHub API request timed out.",
                 504,
-                "TIMEOUT_ERROR"
+                "TIMEOUT_ERROR",
+                { timeoutMs, endpoint: endpoint.split("?")[0] }
             );
         }
 
@@ -450,11 +472,20 @@ export const verifyRetryToken = (retryToken, expectedName) => {
 };
 
 // Create a brand-new repo for project upload (rejects unrelated existing repos; supports controlled retry)
-export const prepareRepositoryForUpload = async (name, visibility = "private", retryToken = null) => {
+export const prepareRepositoryForUpload = async (
+    name,
+    visibility = "private",
+    retryToken = null,
+    { expectedRepositoryId = null } = {}
+) => {
     const { org } = getGitHubConfig();
 
-    if (retryToken) {
-        const retryPayload = verifyRetryToken(retryToken, name);
+    if (retryToken || expectedRepositoryId) {
+        let verifiedRepoId = expectedRepositoryId;
+        if (retryToken) {
+            const retryPayload = verifyRetryToken(retryToken, name);
+            verifiedRepoId = retryPayload.repositoryId;
+        }
         let existingRepo;
         try {
             existingRepo = await githubRequest(
@@ -471,7 +502,7 @@ export const prepareRepositoryForUpload = async (name, visibility = "private", r
             throw error;
         }
 
-        if (existingRepo.id !== retryPayload.repositoryId) {
+        if (verifiedRepoId && existingRepo.id !== verifiedRepoId) {
             throw new GitHubServiceError(
                 "Existing repository does not match the original upload operation.",
                 403,
@@ -554,33 +585,159 @@ const getBranchRefWithRetry = async (org, repoName, branch) => {
     return null;
 };
 
-const createBlobsInBatches = async (org, repoName, files, batchSize = 5) => {
+const isRetryableBlobError = (error) => {
+    const code = error?.code || "";
+    const status = error?.status || 0;
+    return (
+        code === "TIMEOUT_ERROR" ||
+        code === "NETWORK_ERROR" ||
+        status === 429 ||
+        status === 502 ||
+        status === 503 ||
+        status === 504
+    );
+};
+
+const getFileByteSize = (file) => {
+    if (typeof file?.size === "number" && Number.isFinite(file.size) && file.size >= 0) {
+        return file.size;
+    }
+    if (Buffer.isBuffer(file?.content)) {
+        return file.content.length;
+    }
+    if (typeof file?.content === "string") {
+        return Buffer.byteLength(file.content);
+    }
+    if (typeof file?.fullPath === "string" && file.fullPath) {
+        try {
+            return fs.statSync(file.fullPath).size;
+        } catch {
+            return 0;
+        }
+    }
+    return 0;
+};
+
+const readFileContentBuffer = async (file) => {
+    if (Buffer.isBuffer(file?.content)) {
+        return file.content;
+    }
+    if (typeof file?.content === "string") {
+        return Buffer.from(file.content);
+    }
+    if (typeof file?.fullPath === "string" && file.fullPath) {
+        return fs.promises.readFile(file.fullPath);
+    }
+    return Buffer.alloc(0);
+};
+
+const createSingleBlobWithRetry = async (encodedOrg, encodedRepo, file, maxAttempts = 3) => {
+    const rawContent = await readFileContentBuffer(file);
+    const encodedContent = rawContent.toString("base64");
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+            return await githubRequestWithMeta(
+                `/repos/${encodedOrg}/${encodedRepo}/git/blobs`,
+                "POST",
+                {
+                    content: encodedContent,
+                    encoding: "base64"
+                },
+                { timeoutMs: TRANSFER_TIMEOUT_MS }
+            ).then((r) => r.data);
+        } catch (error) {
+            if (attempt < maxAttempts && isRetryableBlobError(error)) {
+                const resetAtMs =
+                    error?.details?.resetAt
+                        ? Date.parse(error.details.resetAt)
+                        : NaN;
+                const resetBackoffMs =
+                    Number.isFinite(resetAtMs)
+                        ? Math.max(0, resetAtMs - Date.now())
+                        : 0;
+                const backoffMs =
+                    error?.status === 429
+                        ? Math.min(30000, resetBackoffMs || 5000)
+                        : Math.min(8000, 1000 * 2 ** (attempt - 1));
+                logGitHubUploadStage("BLOB_RETRY", {
+                    file: file.relativePath,
+                    attempt,
+                    status: error?.status || null,
+                    code: error?.code || null,
+                    backoffMs
+                });
+                await sleep(backoffMs);
+                continue;
+            }
+            throw error;
+        }
+    }
+};
+
+const createBlobsInBatches = async (
+    org,
+    repoName,
+    files,
+    batchSize = BLOB_CONCURRENCY,
+    onProgress = null,
+    operationId = null
+) => {
     const encodedOrg = encodeURIComponent(org);
     const encodedRepo = encodeURIComponent(repoName);
     const treeItems = [];
+    const total = files.length;
+    const blobShaByDigest = new Map();
+    let completedFiles = 0;
+    let completedBytes = 0;
+    const totalBytes = files.reduce(
+        (sum, file) => sum + getFileByteSize(file),
+        0
+    );
 
-    for (let i = 0; i < files.length; i += batchSize) {
+    for (let i = 0; i < total; i += batchSize) {
         const batch = files.slice(i, i + batchSize);
         const batchResults = await Promise.all(
             batch.map(async (file) => {
-                const blob = await githubRequest(
-                    `/repos/${encodedOrg}/${encodedRepo}/git/blobs`,
-                    "POST",
-                    {
-                        content: file.content.toString("base64"),
-                        encoding: "base64"
-                    }
-                );
+                let blobSha = null;
+                const digest = crypto.createHash("sha256")
+                    .update(file?.content || Buffer.alloc(0))
+                    .digest("hex");
+                if (blobShaByDigest.has(digest)) {
+                    blobSha = blobShaByDigest.get(digest);
+                } else {
+                    const blob = await createSingleBlobWithRetry(encodedOrg, encodedRepo, file);
+                    blobSha = blob.sha;
+                    blobShaByDigest.set(digest, blobSha);
+                }
+
+                completedFiles += 1;
+                completedBytes += file?.content?.length || 0;
+                if (typeof onProgress === "function") {
+                    onProgress({
+                        operationId,
+                        stage: "transfer",
+                        completedFiles,
+                        totalFiles: total,
+                        completedBytes,
+                        totalBytes
+                    });
+                }
 
                 return {
                     path: file.relativePath,
                     mode: "100644",
                     type: "blob",
-                    sha: blob.sha
+                    sha: blobSha
                 };
             })
         );
         treeItems.push(...batchResults);
+        if (treeItems.length === total || treeItems.length % 50 === 0) {
+            logGitHubUploadStage("TRANSFER_PROGRESS", {
+                uploaded: treeItems.length,
+                total
+            });
+        }
     }
 
     return treeItems;
@@ -591,12 +748,25 @@ export const uploadFilesToRepository = async (
     repoName,
     files,
     defaultBranch = "main",
-    commitMessage = "Initial project upload via DeployMind"
+    commitMessage = "Initial project upload via DeployMind",
+    options = {}
 ) => {
     const { org } = getGitHubConfig();
     const encodedOrg = encodeURIComponent(org);
     const encodedRepo = encodeURIComponent(repoName);
     const branch = defaultBranch || "main";
+    const startTs = Date.now();
+    const totalBytes = files.reduce((sum, f) => sum + getFileByteSize(f), 0);
+    const largestFileBytes = files.reduce((max, f) => Math.max(max, getFileByteSize(f)), 0);
+
+    logGitHubUploadStage("START", {
+        repoName,
+        branch,
+        operationId: options.operationId || null
+    });
+    logGitHubUploadStage("FILE_COUNT", { count: files.length });
+    logGitHubUploadStage("TOTAL_SOURCE_BYTES", { bytes: totalBytes });
+    logGitHubUploadStage("LARGEST_FILE_BYTES", { bytes: largestFileBytes });
 
     let parentCommitSha = null;
     let baseTreeSha = null;
@@ -619,12 +789,13 @@ export const uploadFilesToRepository = async (
                 .map((segment) => encodeURIComponent(segment))
                 .join("/");
 
+            const firstContent = await readFileContentBuffer(firstFile);
             const initResult = await githubRequest(
                 `/repos/${encodedOrg}/${encodedRepo}/contents/${encodedFirstPath}`,
                 "PUT",
                 {
                     message: commitMessage,
-                    content: firstFile.content.toString("base64"),
+                    content: firstContent.toString("base64"),
                     branch
                 }
             );
@@ -646,35 +817,53 @@ export const uploadFilesToRepository = async (
         }
     }
 
-    const treeItems = await createBlobsInBatches(org, repoName, remainingFiles);
+    const treeItems = await createBlobsInBatches(
+        org,
+        repoName,
+        remainingFiles,
+        BLOB_CONCURRENCY,
+        options.onProgress || null,
+        options.operationId || null
+    );
 
-    const newTree = await githubRequest(
+    const newTree = await githubRequestWithMeta(
         `/repos/${encodedOrg}/${encodedRepo}/git/trees`,
         "POST",
         {
             base_tree: baseTreeSha,
             tree: treeItems
-        }
-    );
+        },
+        { timeoutMs: TRANSFER_TIMEOUT_MS }
+    ).then((r) => r.data);
+    logGitHubUploadStage("TREE_CREATED", { repoName, treeSha: newTree.sha });
 
-    const newCommit = await githubRequest(
+    const newCommit = await githubRequestWithMeta(
         `/repos/${encodedOrg}/${encodedRepo}/git/commits`,
         "POST",
         {
             message: commitMessage,
             tree: newTree.sha,
             parents: [parentCommitSha]
-        }
-    );
+        },
+        { timeoutMs: TRANSFER_TIMEOUT_MS }
+    ).then((r) => r.data);
+    logGitHubUploadStage("COMMIT_CREATED", { repoName, commitSha: newCommit.sha });
 
-    await githubRequest(
+    await githubRequestWithMeta(
         `/repos/${encodedOrg}/${encodedRepo}/git/refs/heads/${encodeURIComponent(branch)}`,
         "PATCH",
         {
             sha: newCommit.sha,
             force: false
-        }
+        },
+        { timeoutMs: REQUEST_TIMEOUT_MS }
     );
+    logGitHubUploadStage("COMPLETE", {
+        repoName,
+        commitSha: newCommit.sha,
+        fileCount: files.length,
+        elapsedMs: Date.now() - startTs
+    });
 
     return {
         commitSha: newCommit.sha,
@@ -801,21 +990,24 @@ export const replaceRepositorySnapshot = async ({
     const existingBlobs = rawTreeEntries.filter((item) => item && item.type === "blob");
     const existingBlobBySha = new Set(existingBlobs.map((item) => item.sha));
 
-    // 4. Compute local Git blob SHAs for incoming files and identify only changed/new blobs
-    const desiredEntries = files.map((file) => {
-        const content = Buffer.isBuffer(file.content)
-            ? file.content
-            : Buffer.from(file.content || "");
+    // 4. Compute local Git blob SHAs for incoming files without retaining all Buffers in RAM
+    const desiredEntries = [];
+    for (const file of files) {
+        const content = await readFileContentBuffer(file);
         const blobSha = computeGitBlobSha(content);
-        return {
+        desiredEntries.push({
             path: file.relativePath,
             mode: "100644",
             type: "blob",
             sha: blobSha,
-            content,
-            needsUpload: !existingBlobBySha.has(blobSha)
-        };
-    });
+            fullPath: file.fullPath || null,
+            relativePath: file.relativePath,
+            needsUpload: !existingBlobBySha.has(blobSha),
+            ...(Buffer.isBuffer(file.content) || typeof file.content === "string"
+                ? { content: file.content }
+                : {})
+        });
+    }
 
     // 5. Compare complete normalized tree signature (handles different ZIP compression/order/timestamps)
     const currentSig = normalizeTreeSignature(existingBlobs);

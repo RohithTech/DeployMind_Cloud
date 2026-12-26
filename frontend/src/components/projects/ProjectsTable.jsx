@@ -140,7 +140,11 @@ export const ProjectsTable = ({
             return (
               <tr
                 key={key}
-                className="h-[74px] transition-colors hover:bg-background/70"
+                className={
+                  project.isPinned
+                    ? 'h-[72px] bg-accent/20 transition-colors hover:bg-accent/35'
+                    : 'h-[72px] transition-colors hover:bg-background/70'
+                }
               >
                 <td className="max-w-[300px] px-5 py-3.5">
                   <div className="flex items-center gap-3">
@@ -161,7 +165,7 @@ export const ProjectsTable = ({
                           <span>{project.name}</span>
                           {Number.isInteger(project.latestVersionNumber) &&
                           project.latestVersionNumber > 0 ? (
-                            <span className="shrink-0 rounded-full border border-violet-200 bg-accent/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-primary">
+                            <span className="shrink-0 rounded-full border border-primary/25 bg-accent/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-primary">
                               v{project.latestVersionNumber}
                             </span>
                           ) : null}
@@ -258,7 +262,7 @@ export const ProjectsTable = ({
                         variant="outline"
                         size="sm"
                         asChild
-                        className="h-8 gap-1.5 border-violet-200 bg-white px-3 text-primary hover:bg-accent hover:text-primary-hover"
+                        className="h-8 gap-1.5 border-primary/30 bg-card px-3 text-primary hover:bg-accent hover:text-primary-hover"
                       >
                         <Link
                           to={`/projects/${encodeURIComponent(project.id)}/deploy`}

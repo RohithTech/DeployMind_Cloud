@@ -1,11 +1,15 @@
 {
     "watch": [
         "server.js",
+        "config",
         "controllers",
         "middleware",
+        "models",
+        "queues",
         "routes",
         "services",
-        "utils"
+        "utils",
+        "workers"
     ],
     "ext": "js,json",
     "ignore": [

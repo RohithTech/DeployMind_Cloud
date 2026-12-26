@@ -176,9 +176,15 @@ test("Project schema: collection name, validation, enums, defaults, serializatio
     assert.equal(doc.visibility, "private");
     assert.equal(doc.status, "active");
     assert.equal(doc.deletedAt, null);
-    assert.equal(doc.github, null);
-    assert.equal(doc.providers.render, null);
-    assert.equal(doc.providers.cloudflare, null);
+    assert.equal(typeof doc.github, "object");
+    assert.ok(doc.github !== null);
+    assert.equal(doc.github.repositoryId, null);
+    assert.equal(typeof doc.providers.render, "object");
+    assert.ok(doc.providers.render !== null);
+    assert.equal(doc.providers.render.serviceId, null);
+    assert.equal(typeof doc.providers.cloudflare, "object");
+    assert.ok(doc.providers.cloudflare !== null);
+    assert.equal(doc.providers.cloudflare.projectId, null);
 
     const serialized = doc.toJSON();
     assert.equal("__v" in serialized, false);

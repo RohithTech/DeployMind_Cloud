@@ -79,7 +79,7 @@ export const ProviderRecommendations = ({ result }) => {
                 {isRecommended ? (
                   <Badge
                     variant="outline"
-                    className="h-5 gap-1 rounded-full border-violet-200 bg-white px-2 text-[11px] font-medium text-primary"
+                    className="h-5 gap-1 rounded-full border-primary/25 bg-white px-2 text-[11px] font-medium text-primary"
                   >
                     <CheckCircle2 className="size-3" aria-hidden="true" />
                     <span>Recommended</span>

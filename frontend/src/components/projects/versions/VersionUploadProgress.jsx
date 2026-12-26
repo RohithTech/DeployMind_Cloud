@@ -16,12 +16,12 @@ export const VersionUploadProgress = ({
     <div
       role="status"
       aria-live="polite"
-      className="space-y-4 rounded-xl border border-violet-200/80 bg-accent/40 p-5"
+      className="space-y-4 rounded-xl border border-primary/25 bg-accent/40 p-5"
     >
       <div className="flex items-start gap-3">
         <div
           aria-hidden="true"
-          className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-white text-primary shadow-xs ring-1 ring-violet-200/80"
+          className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-white text-primary shadow-xs ring-1 ring-primary/20"
         >
           {isTransferComplete ? (
             <Loader2 className="size-5 animate-spin" />
@@ -49,7 +49,7 @@ export const VersionUploadProgress = ({
       </div>
 
       {/* Progress bar: determinate during real transfer, indeterminate while saving snapshot */}
-      <div className="h-2 w-full overflow-hidden rounded-full bg-violet-100">
+      <div className="h-2 w-full overflow-hidden rounded-full bg-primary/15">
         {isTransferComplete ? (
           <div className="h-full w-2/5 animate-pulse rounded-full bg-primary" />
         ) : hasRealProgress ? (

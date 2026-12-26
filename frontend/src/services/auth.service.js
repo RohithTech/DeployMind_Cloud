@@ -327,3 +327,111 @@ export const changePassword = async (data) => {
     throw normalizeAuthError(error)
   }
 }
+
+/**
+ * Initiates fresh Google reauthentication for first-password creation
+ * via POST /api/auth/google/reauth/start.
+ */
+export const startGooglePasswordCreateReauth = async () => {
+  try {
+    const response = await api.post('/auth/google/reauth/start', {})
+    const result = response?.data
+
+    if (
+      !result ||
+      result.success !== true ||
+      typeof result.authorizationUrl !== 'string' ||
+      !result.authorizationUrl.trim()
+    ) {
+      throw createUnexpectedResponseError(
+        'Received an unexpected response while starting Google verification.'
+      )
+    }
+
+    return {
+      authorizationUrl: result.authorizationUrl.trim(),
+    }
+  } catch (error) {
+    throw normalizeAuthError(error)
+  }
+}
+
+/**
+ * Sets the first local password for a Google-only account after fresh Google reauth.
+ * The single-use verification grant is carried via HttpOnly cookie automatically.
+ */
+export const createFirstPassword = async (data) => {
+  try {
+    const response = await api.post('/auth/create-password', {
+      newPassword: data?.newPassword,
+      confirmPassword: data?.confirmPassword,
+    })
+    const result = response?.data
+
+    if (!result || result.success !== true) {
+      throw createUnexpectedResponseError(
+        'Received an unexpected response while creating your password.'
+      )
+    }
+
+    return {
+      message: result.message || 'Password created successfully.',
+    }
+  } catch (error) {
+    throw normalizeAuthError(error)
+  }
+}
+
+/**
+ * Starts explicit Google account linking after current-password confirmation.
+ */
+export const startGoogleConnect = async ({ currentPassword }) => {
+  try {
+    const response = await api.post('/auth/google/connect/start', {
+      currentPassword,
+    })
+    const result = response?.data
+
+    if (
+      !result ||
+      result.success !== true ||
+      typeof result.authorizationUrl !== 'string' ||
+      !result.authorizationUrl.trim()
+    ) {
+      throw createUnexpectedResponseError(
+        'Received an unexpected response while connecting Google.'
+      )
+    }
+
+    return {
+      authorizationUrl: result.authorizationUrl.trim(),
+    }
+  } catch (error) {
+    throw normalizeAuthError(error)
+  }
+}
+
+/**
+ * Disconnects Google from a dual-provider account after current-password confirmation.
+ */
+export const disconnectGoogle = async ({ currentPassword }) => {
+  try {
+    const response = await api.post('/auth/google/disconnect', {
+      currentPassword,
+    })
+    const result = response?.data
+
+    if (!result || result.success !== true || !isFullProfile(result.user)) {
+      throw createUnexpectedResponseError(
+        'Received an unexpected response while disconnecting Google.'
+      )
+    }
+
+    return {
+      message: result.message || 'Google account disconnected successfully.',
+      user: result.user,
+    }
+  } catch (error) {
+    throw normalizeAuthError(error)
+  }
+}

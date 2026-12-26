@@ -2,11 +2,13 @@ import mongoose from "mongoose";
 
 export const USER_ROLES = Object.freeze(["client", "admin"]);
 export const USER_STATUSES = Object.freeze(["active", "suspended", "deleted"]);
+export const AUTH_PROVIDERS = Object.freeze(["local", "google"]);
 
 const EMAIL_FORMAT_REGEX = /^[^\s@<>()[\]\\,;:\"]+@[^\s@<>()[\]\\,;:\"]+\.[^\s@<>()[\]\\,;:\"]{2,}$/;
 
 const sanitizeSerializedUser = (_doc, ret) => {
     delete ret.passwordHash;
+    delete ret.googleId;
     delete ret.__v;
     return ret;
 };
@@ -33,8 +35,38 @@ const userSchema = new mongoose.Schema(
         },
         passwordHash: {
             type: String,
-            required: [true, "Password hash is required."],
+            required: function isPasswordRequired() {
+                const providers = Array.isArray(this.authProviders) && this.authProviders.length > 0
+                    ? this.authProviders
+                    : ["local"];
+                return providers.includes("local");
+            },
+            default: undefined,
             select: false
+        },
+        googleId: {
+            type: String,
+            trim: true,
+            default: undefined,
+            select: false
+        },
+        authProviders: {
+            type: [String],
+            enum: {
+                values: AUTH_PROVIDERS,
+                message: "Authentication provider must be 'local' or 'google'."
+            },
+            default: () => ["local"]
+        },
+        avatar: {
+            type: String,
+            trim: true,
+            default: null,
+            maxlength: 2048
+        },
+        isEmailVerified: {
+            type: Boolean,
+            default: false
         },
         role: {
             type: String,
@@ -79,6 +111,13 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.index({ email: 1 }, { unique: true });
+userSchema.index(
+    { googleId: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { googleId: { $type: "string" } }
+    }
+);
 userSchema.index({ role: 1, status: 1 });
 
 export const User = mongoose.models.User || mongoose.model("User", userSchema);

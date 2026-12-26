@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Outlet } from 'react-router-dom'
+import { Outlet, useLocation } from 'react-router-dom'
 import authBackground from '@/assets/images/auth-background.webp'
 import { ThemeSwitcher } from '@/components/common/ThemeSwitcher'
 import { PASSWORD_RESET_CONSTANTS } from '@/validations/auth.schema'
@@ -14,6 +14,8 @@ import '@/styles/auth.css'
  * sessionStorage, IndexedDB, URL query params, browser history, or console.
  */
 export const AuthLayout = () => {
+  const { pathname } = useLocation()
+  const isLoginRoute = pathname === '/login'
   const [recoveryEmail, setRecoveryEmail] = useState('')
   const [recoveryExpiresIn, setRecoveryExpiresIn] = useState(
     PASSWORD_RESET_CONSTANTS.OTP_EXPIRY_SECONDS
@@ -105,6 +107,11 @@ export const AuthLayout = () => {
       clearPrefillEmail,
     ]
   )
+
+  // Login uses its own dedicated split-screen layout while sharing in-memory outlet context.
+  if (isLoginRoute) {
+    return <Outlet context={outletContext} />
+  }
 
   return (
     <div className="dm-auth-shell relative min-h-dvh w-full overflow-x-clip text-white">

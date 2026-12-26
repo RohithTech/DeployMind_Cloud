@@ -318,7 +318,7 @@ export const UploadVersionDialog = ({
             {currentVersionNumber > 0 ? (
               <Badge
                 variant="outline"
-                className="shrink-0 rounded-full border-violet-200 bg-white px-2.5 font-mono text-[11px] font-semibold text-primary"
+                className="shrink-0 rounded-full border-primary/25 bg-white px-2.5 font-mono text-[11px] font-semibold text-primary"
               >
                 v{currentVersionNumber}
               </Badge>

@@ -39,7 +39,7 @@ export const StatsCard = ({
           : { duration: 0.25, delay, ease: [0.22, 1, 0.36, 1] }
       }
       className={cn(
-        'group flex min-w-0 flex-col justify-between rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all duration-200 hover:border-violet-200 hover:shadow-[0_4px_12px_rgba(15,23,42,0.05)]',
+        'group flex min-w-0 flex-col justify-between rounded-xl border border-border bg-card p-5 shadow-xs transition-all duration-200 hover:border-primary/30 hover:shadow-sm',
         className
       )}
     >
@@ -79,7 +79,7 @@ export const StatsCard = ({
         {Icon ? (
           <div
             aria-hidden="true"
-            className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-accent text-primary transition-colors duration-200 group-hover:bg-violet-100"
+            className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-accent text-primary transition-colors duration-200 group-hover:bg-primary/15"
           >
             <Icon className="size-5" strokeWidth={1.8} />
           </div>

@@ -14,6 +14,7 @@ import { ProjectsTable, ProjectsTableSkeleton } from '@/components/projects/Proj
 import { RestoreProjectDialog } from '@/components/projects/RestoreProjectDialog'
 import { useAuth } from '@/hooks/useAuth'
 import { useProjects } from '@/hooks/useProjects'
+import { useNotificationStore } from '@/store/notificationStore'
 import {
   mapProjectForDashboard,
   pinProject,
@@ -59,6 +60,8 @@ export const Projects = () => {
       : ''
   const urlSortValue = getSortOptionByValue(searchParams.get('sort')).value
   const sortOption = getSortOptionByValue(urlSortValue)
+  const rawView = (searchParams.get('view') || '').trim().toLowerCase()
+  const viewMode = rawView === 'grid' ? 'grid' : 'table'
 
   const [searchInput, setSearchInput] = useState(urlSearch)
   const [lastSyncedUrlSearch, setLastSyncedUrlSearch] = useState(urlSearch)
@@ -157,6 +160,10 @@ export const Projects = () => {
     })
   }
 
+  const handleViewModeChange = (nextMode) => {
+    updateUrlParams({ view: nextMode === 'grid' ? 'grid' : '' }, { replace: true })
+  }
+
   const userId = user?.id ?? null
 
   const handleProjectUpdated = useCallback(
@@ -238,21 +245,36 @@ export const Projects = () => {
           : null
 
       if (deletedId) {
-        await queryClient.cancelQueries({
-          queryKey: ['deployments', userId, deletedId],
-        })
-        await queryClient.cancelQueries({
-          queryKey: ['deployment-logs', userId, deletedId],
-        })
+        await Promise.all([
+          queryClient.cancelQueries({
+            queryKey: ['deployments', userId, deletedId],
+          }),
+          queryClient.cancelQueries({
+            queryKey: ['deployment-logs', userId, deletedId],
+          }),
+          queryClient.cancelQueries({
+            queryKey: ['project-versions', userId, deletedId],
+          }),
+          queryClient.cancelQueries({
+            queryKey: ['project-version', userId, deletedId],
+          }),
+        ])
         queryClient.removeQueries({
           queryKey: ['deployments', userId, deletedId],
         })
         queryClient.removeQueries({
           queryKey: ['deployment-logs', userId, deletedId],
+        })
+        queryClient.removeQueries({
+          queryKey: ['project-versions', userId, deletedId],
+        })
+        queryClient.removeQueries({
+          queryKey: ['project-version', userId, deletedId],
         })
         queryClient.removeQueries({
           queryKey: ['projects', userId, 'detail', deletedId],
         })
+        useNotificationStore.getState().neutralizeProjectLinks(deletedId)
       }
 
       const currentItemsCount = isSuccess ? data.projects.length : 0
@@ -342,7 +364,7 @@ export const Projects = () => {
       }
       className="mx-auto w-full max-w-[1440px] space-y-5"
     >
-      <ProjectsHeader />
+      <ProjectsHeader onRefresh={() => refetch()} isRefreshing={isFetching} />
 
       <ProjectFilters
         searchValue={searchInput}
@@ -358,6 +380,8 @@ export const Projects = () => {
         isLoading={isLoading}
         hasActiveFilters={hasActiveFilters}
         onClearFilters={handleClearFilters}
+        viewMode={viewMode}
+        onViewModeChange={handleViewModeChange}
       />
 
       {isLoading ? (
@@ -390,47 +414,75 @@ export const Projects = () => {
         />
       ) : (
         <>
-          {/* Wide desktop table (no cramped 1024px sidebar squeeze) */}
-          <div className="hidden overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(15,23,42,0.04)] xl:block">
-            <ProjectsTable
-              projects={mappedProjects}
-              onEditProject={setEditingProject}
-              onTogglePin={handleTogglePin}
-              pinningProjectId={pinningProjectId}
-              onRestoreProject={setRestoringProject}
-              onDeleteProject={setDeletingProject}
-            />
-            <ProjectPagination
-              pagination={pagination}
-              onPageChange={handlePageChange}
-              disabled={isFetching}
-            />
-          </div>
-
-          {/* Mobile & tablet responsive cards + pagination */}
-          <div className="space-y-3 xl:hidden">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {mappedProjects.map((project, index) => (
-                <ProjectCard
-                  key={project.id ?? project.name ?? `project-card-${index}`}
-                  project={project}
+          {viewMode === 'table' ? (
+            <>
+              {/* Wide desktop table */}
+              <div className="hidden overflow-hidden rounded-xl border border-border bg-card shadow-sm xl:block">
+                <ProjectsTable
+                  projects={mappedProjects}
                   onEditProject={setEditingProject}
                   onTogglePin={handleTogglePin}
                   pinningProjectId={pinningProjectId}
                   onRestoreProject={setRestoringProject}
                   onDeleteProject={setDeletingProject}
                 />
-              ))}
-            </div>
+                <ProjectPagination
+                  pagination={pagination}
+                  onPageChange={handlePageChange}
+                  disabled={isFetching}
+                />
+              </div>
 
-            <div className="overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-              <ProjectPagination
-                pagination={pagination}
-                onPageChange={handlePageChange}
-                disabled={isFetching}
-              />
+              {/* Mobile & tablet responsive cards + pagination */}
+              <div className="space-y-3 xl:hidden">
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {mappedProjects.map((project, index) => (
+                    <ProjectCard
+                      key={project.id ?? project.name ?? `project-card-${index}`}
+                      project={project}
+                      onEditProject={setEditingProject}
+                      onTogglePin={handleTogglePin}
+                      pinningProjectId={pinningProjectId}
+                      onRestoreProject={setRestoringProject}
+                      onDeleteProject={setDeletingProject}
+                    />
+                  ))}
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+                  <ProjectPagination
+                    pagination={pagination}
+                    onPageChange={handlePageChange}
+                    disabled={isFetching}
+                  />
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+                {mappedProjects.map((project, index) => (
+                  <ProjectCard
+                    key={project.id ?? project.name ?? `project-grid-${index}`}
+                    project={project}
+                    onEditProject={setEditingProject}
+                    onTogglePin={handleTogglePin}
+                    pinningProjectId={pinningProjectId}
+                    onRestoreProject={setRestoringProject}
+                    onDeleteProject={setDeletingProject}
+                  />
+                ))}
+              </div>
+
+              <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+                <ProjectPagination
+                  pagination={pagination}
+                  onPageChange={handlePageChange}
+                  disabled={isFetching}
+                />
+              </div>
             </div>
-          </div>
+          )}
         </>
       )}
 

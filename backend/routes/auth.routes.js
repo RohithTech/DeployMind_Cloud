@@ -30,6 +30,36 @@ export const createAuthRouter = (options = {}) => {
     router.post("/resend-otp", limiters.resendOtpRateLimiter, controller.resendOtp);
     router.post("/reset-password", limiters.resetPasswordRateLimiter, controller.resetPassword);
 
+    // Google OAuth 2.0 / OIDC endpoints
+    router.get("/google/start", limiters.googleOAuthStartRateLimiter, controller.startGoogleOAuth);
+    router.get("/google/callback", limiters.googleOAuthCallbackRateLimiter, controller.handleGoogleOAuthCallback);
+
+    // Authenticated provider & security management endpoints
+    router.post(
+        "/google/reauth/start",
+        limiters.googleOAuthStartRateLimiter,
+        authenticateUser,
+        controller.startGooglePasswordCreateReauth
+    );
+    router.post(
+        "/create-password",
+        limiters.passwordChangeRateLimiter,
+        authenticateUser,
+        controller.createFirstPassword
+    );
+    router.post(
+        "/google/connect/start",
+        limiters.passwordChangeRateLimiter,
+        authenticateUser,
+        controller.startGoogleConnect
+    );
+    router.post(
+        "/google/disconnect",
+        limiters.passwordChangeRateLimiter,
+        authenticateUser,
+        controller.disconnectGoogle
+    );
+
     return router;
 };
 

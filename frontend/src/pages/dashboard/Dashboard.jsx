@@ -1,16 +1,21 @@
+import { useMemo } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import { AlertCircle, RefreshCw } from 'lucide-react'
+import { ActiveOperationsSection } from '@/components/dashboard/ActiveOperationsSection'
+import { DashboardStats } from '@/components/dashboard/DashboardStats'
 import { GettingStarted } from '@/components/dashboard/GettingStarted'
-import { QuickActions } from '@/components/dashboard/QuickActions'
-import { RecentActivity } from '@/components/dashboard/RecentActivity'
+import { RecentDeploymentsTable } from '@/components/dashboard/RecentDeploymentsTable'
 import { RecentProjects } from '@/components/dashboard/RecentProjects'
 import { WelcomeBanner } from '@/components/dashboard/WelcomeBanner'
 import { Button } from '@/components/ui/button'
-import { useProjects } from '@/hooks/useProjects'
 import {
-  deriveRecentProjectUpdates,
-  mapProjectForDashboard,
-} from '@/services/project.service'
+  useDeploymentOverviewStats,
+  useDeployments,
+} from '@/hooks/useDeployments'
+import { useProjects } from '@/hooks/useProjects'
+import { useStagedOperations } from '@/hooks/useStagedUploads'
+import { normalizeDeploymentStatus } from '@/services/deployment.service'
+import { mapProjectForDashboard } from '@/services/project.service'
 
 const DASHBOARD_PROJECTS_PARAMS = {
   page: 1,
@@ -23,39 +28,70 @@ const DASHBOARD_PROJECTS_PARAMS = {
 
 export const Dashboard = () => {
   const prefersReducedMotion = useReducedMotion()
-  const {
-    data,
-    isLoading,
-    isError,
-    isSuccess,
-    error,
-    refetch,
-  } = useProjects(DASHBOARD_PROJECTS_PARAMS)
+
+  const projectsQuery = useProjects(DASHBOARD_PROJECTS_PARAMS)
+  const deploymentStatsQuery = useDeploymentOverviewStats()
+  const recentDeploymentsQuery = useDeployments({ page: 1, limit: 5 })
+  const stagedQuery = useStagedOperations({ limit: 20 })
 
   const errorMessage =
-    isError && !error?.canceled
-      ? error?.message || 'Unable to load your projects. Please try again.'
+    projectsQuery.isError && !projectsQuery.error?.canceled
+      ? projectsQuery.error?.message ||
+        'Unable to load your projects. Please try again.'
       : null
 
   const isAuthError =
-    isError && (error?.status === 401 || error?.status === 403)
-
+    projectsQuery.isError &&
+    (projectsQuery.error?.status === 401 || projectsQuery.error?.status === 403)
   const canRetry = Boolean(errorMessage && !isAuthError)
 
-  const totalProjects = isSuccess
-    ? typeof data.counts?.active === 'number'
-      ? data.counts.active
-      : data.pagination.total
+  const totalProjects = projectsQuery.isSuccess
+    ? typeof projectsQuery.data.counts?.active === 'number'
+      ? projectsQuery.data.counts.active
+      : projectsQuery.data.pagination.total
     : null
-  const isFirstTimeUser = isSuccess && totalProjects === 0
+  const isFirstTimeUser = projectsQuery.isSuccess && totalProjects === 0
 
-  const mappedProjects = isSuccess
-    ? data.projects.map(mapProjectForDashboard).filter(Boolean)
-    : []
+  const mappedProjects = useMemo(
+    () =>
+      projectsQuery.isSuccess
+        ? projectsQuery.data.projects.map(mapProjectForDashboard).filter(Boolean)
+        : [],
+    [projectsQuery.data?.projects, projectsQuery.isSuccess]
+  )
 
-  const recentProjectUpdates = isSuccess
-    ? deriveRecentProjectUpdates(data.projects, 5)
-    : []
+  const projectNameById = useMemo(() => {
+    const map = new Map()
+    for (const proj of projectsQuery.data?.projects || []) {
+      const id = proj?.id ?? proj?._id
+      if (id && proj?.name) {
+        map.set(String(id), proj.name)
+      }
+    }
+    return map
+  }, [projectsQuery.data?.projects])
+
+  const recentDeployments = recentDeploymentsQuery.data?.deployments || []
+  const activeDeployments = useMemo(
+    () =>
+      recentDeployments.filter((dep) => {
+        const norm = normalizeDeploymentStatus(dep.status)
+        return !norm.isTerminal || norm.isRecoveryRequired
+      }),
+    [recentDeployments]
+  )
+
+  const isRefreshing =
+    projectsQuery.isFetching ||
+    deploymentStatsQuery.isFetching ||
+    recentDeploymentsQuery.isFetching
+
+  const handleRefresh = () => {
+    projectsQuery.refetch()
+    deploymentStatsQuery.refetch()
+    recentDeploymentsQuery.refetch()
+    stagedQuery.refetch()
+  }
 
   return (
     <motion.div
@@ -66,29 +102,29 @@ export const Dashboard = () => {
           ? { duration: 0 }
           : { duration: 0.25, ease: [0.22, 1, 0.36, 1] }
       }
-      className="mx-auto w-full max-w-[1440px] space-y-5 lg:space-y-6"
+      className="mx-auto w-full max-w-[1440px] space-y-6"
     >
-      <WelcomeBanner projectCount={totalProjects} />
+      <WelcomeBanner onRefresh={handleRefresh} isRefreshing={isRefreshing} />
 
-      {isLoading ? (
-        <div
-          role="status"
-          aria-live="polite"
-          className="space-y-5"
-        >
+      {projectsQuery.isLoading ? (
+        <div role="status" aria-live="polite" className="space-y-5">
           <span className="sr-only">Loading dashboard content</span>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:gap-5">
-            <div className="h-44 animate-pulse rounded-xl bg-secondary lg:col-span-5 xl:col-span-4" />
-            <div className="h-44 animate-pulse rounded-xl bg-secondary lg:col-span-7 xl:col-span-8" />
+          <div className="grid grid-cols-1 gap-4 min-[420px]:grid-cols-2 xl:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <div
+                key={i}
+                className="h-28 animate-pulse rounded-xl bg-secondary"
+              />
+            ))}
           </div>
           <div className="h-56 animate-pulse rounded-xl bg-secondary" />
         </div>
       ) : errorMessage ? (
         <section
           role="alert"
-          className="flex flex-col items-center justify-center rounded-xl border border-destructive/25 bg-card px-5 py-12 text-center shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+          className="flex flex-col items-center justify-center rounded-xl border border-destructive/25 bg-card px-5 py-12 text-center shadow-sm"
         >
-          <div className="flex size-12 items-center justify-center rounded-full bg-red-50 text-destructive">
+          <div className="flex size-12 items-center justify-center rounded-full bg-red-50 text-destructive dark:bg-red-950/50">
             <AlertCircle className="size-6" aria-hidden="true" />
           </div>
           <h3 className="mt-3.5 text-base font-semibold text-foreground">
@@ -102,7 +138,7 @@ export const Dashboard = () => {
               type="button"
               variant="outline"
               size="lg"
-              onClick={() => refetch()}
+              onClick={handleRefresh}
               className="mt-5 h-10 gap-1.5 px-5"
             >
               <RefreshCw className="size-4" aria-hidden="true" />
@@ -114,24 +150,20 @@ export const Dashboard = () => {
         <GettingStarted />
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:gap-5">
-            <div className="min-w-0 lg:col-span-5 xl:col-span-4">
-              <QuickActions />
-            </div>
-            <div className="min-w-0 lg:col-span-7 xl:col-span-8">
-              <RecentActivity
-                title="Recent project updates"
-                subtitle="Recent changes to your projects"
-                emptyTitle="No recent updates yet"
-                emptyDescription="Updates will appear here as you create and change your projects."
-                errorTitle="Could not load project updates"
-                activities={recentProjectUpdates}
-                loading={false}
-                error={null}
-                isUnavailable={false}
-              />
-            </div>
-          </div>
+          <DashboardStats
+            totalProjects={totalProjects}
+            projectsLoading={projectsQuery.isLoading}
+            projectsError={projectsQuery.isError}
+            deploymentStats={deploymentStatsQuery.data}
+            deploymentsLoading={deploymentStatsQuery.isLoading}
+            deploymentsError={deploymentStatsQuery.isError}
+          />
+
+          <ActiveOperationsSection
+            stagedOperations={stagedQuery.data?.operations || []}
+            activeDeployments={activeDeployments}
+            projectNameById={projectNameById}
+          />
 
           <RecentProjects
             projects={mappedProjects}
@@ -139,6 +171,14 @@ export const Dashboard = () => {
             loading={false}
             error={null}
             isUnavailable={false}
+          />
+
+          <RecentDeploymentsTable
+            deployments={recentDeployments}
+            projectNameById={projectNameById}
+            isLoading={recentDeploymentsQuery.isLoading}
+            isError={recentDeploymentsQuery.isError}
+            error={recentDeploymentsQuery.error}
           />
         </>
       )}

@@ -17,9 +17,8 @@ const formatLogsForExport = (logs) =>
 export const DeploymentLogs = ({
   logs = [],
   lastSequence = 0,
-  logsAvailable = null,
-  logsNote = null,
   isFetching = false,
+  isLoading = false,
   error = null,
   projectName = 'deployment',
   deployId = null,
@@ -29,19 +28,24 @@ export const DeploymentLogs = ({
   const panelId = useId()
   const [panelOpen, setPanelOpen] = useState(defaultExpanded)
   const [levelFilter, setLevelFilter] = useState('all')
+  const [searchQuery, setSearchQuery] = useState('')
   const [autoScroll, setAutoScroll] = useState(true)
   const [expanded, setExpanded] = useState(false)
   const [clearedUpToSequence, setClearedUpToSequence] = useState(0)
 
   const visibleLogs = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
     return logs.filter((entry) => {
       if (entry.sequence <= clearedUpToSequence) return false
       if (levelFilter !== 'all' && entry.level !== levelFilter) return false
+      if (query) {
+        const hay = `${entry.message} ${entry.tag || ''} ${entry.stage || ''}`.toLowerCase()
+        if (!hay.includes(query)) return false
+      }
       return true
     })
-  }, [logs, clearedUpToSequence, levelFilter])
+  }, [logs, clearedUpToSequence, levelFilter, searchQuery])
 
-  // Auto-scroll smoothly to latest entry only while terminal is open & autoScroll is active
   useEffect(() => {
     if (!panelOpen || !autoScroll || !scrollRef.current) return
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight
@@ -51,12 +55,15 @@ export const DeploymentLogs = ({
     const el = scrollRef.current
     if (!el) return
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
-    setAutoScroll(distanceFromBottom <= 32)
+    if (distanceFromBottom > 48 && autoScroll) {
+      setAutoScroll(false)
+    }
   }
 
-  const handleResumeAutoScroll = () => {
-    setAutoScroll(true)
-    if (scrollRef.current) {
+  const handleToggleAutoScroll = () => {
+    const next = !autoScroll
+    setAutoScroll(next)
+    if (next && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
   }
@@ -98,38 +105,38 @@ export const DeploymentLogs = ({
 
   return (
     <section
+      id="deployment-logs-section"
       aria-labelledby="deployment-logs-heading"
-      className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
+      className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow-sm"
     >
-      {/* Always-visible collapsible header — collapsing never interrupts parent polling */}
       <button
         type="button"
         onClick={() => setPanelOpen((prev) => !prev)}
         aria-expanded={panelOpen}
         aria-controls={panelId}
-        className="flex w-full flex-wrap items-center justify-between gap-2 bg-slate-950/75 px-4 py-3.5 text-left transition-colors hover:bg-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-400"
+        className="flex w-full flex-wrap items-center justify-between gap-2 bg-slate-950/75 px-4 py-3.5 text-left transition-colors hover:bg-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
       >
         <div className="flex min-w-0 items-center gap-2.5">
           <Terminal
-            className="size-4 shrink-0 text-violet-400"
+            className="size-4 shrink-0 text-sky-400"
             aria-hidden="true"
           />
           <span
             id="deployment-logs-heading"
             className="text-sm font-semibold text-slate-100"
           >
-            View Technical Details (Logs)
+            Deployment Logs
           </span>
           {deployId ? (
-            <span className="hidden truncate font-mono text-xs text-slate-300/75 sm:inline">
-              {deployId}
+            <span className="hidden truncate font-mono text-xs text-slate-400 sm:inline">
+              {String(deployId).slice(0, 12)}…
             </span>
           ) : null}
         </div>
 
         <div className="flex items-center gap-2.5 text-xs text-slate-300">
-          {isFetching ? (
-            <span className="inline-flex items-center gap-1.5 text-violet-300">
+          {isFetching || isLoading ? (
+            <span className="inline-flex items-center gap-1.5 text-sky-300">
               <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
               <span>Syncing</span>
             </span>
@@ -152,9 +159,11 @@ export const DeploymentLogs = ({
           <LogToolbar
             levelFilter={levelFilter}
             onLevelFilterChange={setLevelFilter}
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
             hasLogs={visibleLogs.length > 0}
             autoScroll={autoScroll}
-            onResumeAutoScroll={handleResumeAutoScroll}
+            onToggleAutoScroll={handleToggleAutoScroll}
             expanded={expanded}
             onToggleExpanded={() => setExpanded((prev) => !prev)}
             onCopyLogs={handleCopyLogs}
@@ -162,7 +171,6 @@ export const DeploymentLogs = ({
             onClearLogs={handleClearVisibleLogs}
           />
 
-          {/* Non-blocking log fetch error notice */}
           {error ? (
             <div
               role="alert"
@@ -174,39 +182,36 @@ export const DeploymentLogs = ({
               />
               <span>
                 Logs temporarily unavailable:{' '}
-                {error.message || 'Unable to fetch logs.'} Progress monitoring
+                {error.message || 'Unable to fetch logs.'} Status monitoring
                 continues separately.
               </span>
             </div>
           ) : null}
 
-          {/* Provider log availability note */}
-          {logsAvailable === false && logsNote ? (
-            <div className="border-b border-slate-800 bg-slate-900/60 px-4 py-2.5 text-xs text-slate-200">
-              {logsNote}
-            </div>
-          ) : null}
-
-          {/* Scrollable terminal viewport (no aria-live to avoid noisy log-by-log announcements) */}
           <div
             ref={scrollRef}
             onScroll={handleScroll}
             className={cn(
-              'overflow-x-auto overflow-y-auto px-2 py-3 transition-[max-height] duration-150 sm:px-3',
+              'overflow-x-auto overflow-y-auto px-2 py-3 font-mono transition-[max-height] duration-150 sm:px-3',
               expanded
                 ? 'max-h-[600px] min-h-[260px]'
-                : 'max-h-[320px] min-h-[160px]'
+                : 'max-h-[340px] min-h-[180px]'
             )}
           >
-            {visibleLogs.length === 0 ? (
-              <div className="flex h-32 flex-col items-center justify-center px-4 text-center font-mono text-xs text-slate-300/80">
+            {isLoading && visibleLogs.length === 0 ? (
+              <div className="flex h-32 items-center justify-center gap-2 font-mono text-xs text-slate-400">
+                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                <span>Loading deployment logs...</span>
+              </div>
+            ) : visibleLogs.length === 0 ? (
+              <div className="flex h-32 flex-col items-center justify-center px-4 text-center font-mono text-xs text-slate-400">
                 <p>
-                  {clearedUpToSequence > 0 && logs.length > 0
-                    ? 'Visible logs cleared locally. New log entries will appear here.'
-                    : levelFilter !== 'all' && logs.length > 0
-                      ? `No ${levelFilter} log entries recorded.`
-                      : logsAvailable === false
-                        ? 'No provider build logs are available for this deployment.'
+                  {searchQuery.trim()
+                    ? 'No log entries match your search filter.'
+                    : clearedUpToSequence > 0 && logs.length > 0
+                      ? 'Visible logs cleared locally. New log entries will appear here.'
+                      : levelFilter !== 'all' && logs.length > 0
+                        ? `No ${levelFilter} log entries recorded.`
                         : 'Waiting for deployment logs from the server...'}
                 </p>
               </div>

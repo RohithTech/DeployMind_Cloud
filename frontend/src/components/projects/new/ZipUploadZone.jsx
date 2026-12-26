@@ -1,7 +1,9 @@
 import { useId, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { AlertCircle, CloudUpload, FolderOpen } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { getUploadConfig } from '@/services/project.service'
 import { MAX_UPLOAD_SIZE_LABEL, validateZipFile } from '@/utils/fileFormat'
 
 export const ZipUploadZone = ({
@@ -10,6 +12,7 @@ export const ZipUploadZone = ({
   error = null,
   inputRef: externalInputRef,
   disabled = false,
+  maxUploadSizeLabel: maxUploadSizeLabelProp = null,
 }) => {
   const internalInputRef = useRef(null)
   const inputRef = externalInputRef ?? internalInputRef
@@ -18,9 +21,25 @@ export const ZipUploadZone = ({
   const errorId = useId()
   const helperId = useId()
 
+  // Fetch authoritative backend upload limits from GET /api/projects/upload-config
+  const uploadConfigQuery = useQuery({
+    queryKey: ['upload-config'],
+    queryFn: ({ signal }) => getUploadConfig({ signal }),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+    enabled: !maxUploadSizeLabelProp,
+  })
+
+  const serverLimits = uploadConfigQuery.data || null
+  const displayMaxSize =
+    maxUploadSizeLabelProp ||
+    (typeof serverLimits?.maxUploadSizeLabel === 'string' &&
+    serverLimits.maxUploadSizeLabel.trim()
+      ? serverLimits.maxUploadSizeLabel.trim()
+      : MAX_UPLOAD_SIZE_LABEL)
+
   const processFileList = (fileList) => {
     if (disabled) return
-
     if (!fileList || fileList.length === 0) return
 
     if (fileList.length > 1) {
@@ -29,7 +48,7 @@ export const ZipUploadZone = ({
     }
 
     const candidate = fileList[0]
-    const validation = validateZipFile(candidate)
+    const validation = validateZipFile(candidate, serverLimits || undefined)
     if (!validation.valid) {
       onFileError?.(validation.message)
       return
@@ -46,7 +65,6 @@ export const ZipUploadZone = ({
 
   const handleInputChange = (event) => {
     processFileList(event.target.files)
-    // Reset value so the same file can be selected again after removal
     event.target.value = ''
   }
 
@@ -122,10 +140,10 @@ export const ZipUploadZone = ({
           disabled
             ? 'cursor-not-allowed border-border bg-secondary/40 opacity-70'
             : isDragging
-              ? 'cursor-copy border-primary bg-violet-100/70 shadow-[0_0_0_4px_rgba(109,40,217,0.08)]'
+              ? 'cursor-copy border-primary bg-accent shadow-[0_0_0_4px_rgba(109,40,217,0.12)]'
               : error
-                ? 'cursor-pointer border-destructive/60 bg-red-50/50 hover:border-destructive'
-                : 'cursor-pointer border-violet-300 bg-accent/70 hover:border-primary hover:bg-accent'
+                ? 'cursor-pointer border-destructive/60 bg-destructive/5 hover:border-destructive'
+                : 'cursor-pointer border-primary/35 bg-accent/50 hover:border-primary hover:bg-accent/80'
         )}
       >
         <div
@@ -133,10 +151,10 @@ export const ZipUploadZone = ({
           className={cn(
             'flex size-12 items-center justify-center rounded-full transition-colors',
             error
-              ? 'bg-red-100 text-destructive'
+              ? 'bg-destructive/10 text-destructive'
               : isDragging
                 ? 'bg-primary text-primary-foreground'
-                : 'bg-white text-primary shadow-xs ring-1 ring-violet-200/80'
+                : 'bg-card text-primary shadow-xs ring-1 ring-primary/20'
           )}
         >
           <CloudUpload className="size-6" strokeWidth={1.8} />
@@ -148,8 +166,9 @@ export const ZipUploadZone = ({
             : 'Drag and drop your project ZIP here'}
         </p>
         <p id={helperId} className="mt-1 text-xs text-muted-foreground sm:text-sm">
-          or browse files from your computer · Single .zip file up to{' '}
-          {MAX_UPLOAD_SIZE_LABEL}
+          Single .zip archive up to{' '}
+          <span className="font-medium text-foreground">{displayMaxSize}</span>
+          {uploadConfigQuery.isLoading ? ' (checking server limit...)' : ''}
         </p>
 
         <Button
@@ -161,7 +180,7 @@ export const ZipUploadZone = ({
             event.stopPropagation()
             handleOpenPicker()
           }}
-          className="mt-5 h-9 gap-2 border-violet-200 bg-white px-4 text-primary hover:bg-violet-50 hover:text-primary-hover"
+          className="mt-5 h-9 gap-2 border-primary/30 bg-card px-4 text-primary hover:bg-accent hover:text-primary-hover"
         >
           <FolderOpen className="size-4" aria-hidden="true" />
           <span>Browse Files</span>

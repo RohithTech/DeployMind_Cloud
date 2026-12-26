@@ -37,7 +37,7 @@ const DeployActionButton = ({ project }) => {
         variant="outline"
         size="sm"
         asChild
-        className="h-8 gap-1.5 border-violet-200 bg-white px-3 text-primary hover:bg-accent hover:text-primary-hover"
+        className="h-8 gap-1.5 border-primary/25 bg-card px-3 text-primary hover:bg-accent hover:text-primary-hover"
       >
         <Link to={`/projects/${encodeURIComponent(project.id)}/deploy`}>
           <Rocket className="size-3.5" aria-hidden="true" />

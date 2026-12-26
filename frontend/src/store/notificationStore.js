@@ -129,6 +129,18 @@ export const useNotificationStore = create((set, get) => ({
     })
   },
 
+  neutralizeProjectLinks: (projectId) => {
+    if (!projectId) return
+    const targetId = String(projectId)
+    set((state) => ({
+      notifications: state.notifications.map((n) =>
+        n.projectId === targetId && n.type !== 'project_deleted'
+          ? { ...n, target: null }
+          : n
+      ),
+    }))
+  },
+
   resetStore: () => {
     set({
       activeUserId: null,

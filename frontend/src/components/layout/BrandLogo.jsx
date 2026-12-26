@@ -3,19 +3,22 @@ import { cn } from '@/lib/utils'
 
 const BrandMark = ({ className }) => (
   <svg
-    viewBox="0 0 32 32"
+    viewBox="0 0 36 28"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     aria-hidden="true"
-    className={cn('size-8 shrink-0', className)}
+    className={cn('h-7 w-9 shrink-0', className)}
   >
     <path
-      d="M9.5 23.5H23a5.5 5.5 0 0 0 .9-10.92A7 7 0 0 0 10.4 10.2a5.2 5.2 0 0 0-.9 13.3Z"
-      fill="currentColor"
+      d="M9.75 22.5H26.4c3.6 0 6.5-2.72 6.5-6.08 0-3.03-2.37-5.54-5.44-6-1.08-3.8-4.7-6.58-9.01-6.58-4.53 0-8.3 3.07-9.18 7.16-3.16.43-5.6 2.98-5.6 6.08 0 3.38 2.9 5.42 6.08 5.42Z"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
     />
     <path
-      d="m13.5 14.75-2.75 2.5 2.75 2.5m5-5 2.75 2.5-2.75 2.5m-1.6-6-1.8 7"
-      stroke="var(--sidebar)"
+      d="m14.2 13.8-2.6 2.4 2.6 2.4m7.6-4.8 2.6 2.4-2.6 2.4m-2.7-6.2-2.2 7.6"
+      stroke="currentColor"
       strokeWidth="1.9"
       strokeLinecap="round"
       strokeLinejoin="round"
@@ -28,20 +31,28 @@ export const BrandLogo = ({
   onNavigate,
   asLink = true,
   size = 'default',
+  tone = 'auto', // 'auto' | 'light'
   className,
 }) => {
   const isLarge = size === 'lg'
+  const isLightForced = tone === 'light'
 
   const content = (
     <>
-      <BrandMark className={cn(isLarge ? 'size-9' : 'size-8', 'text-white')} />
+      <BrandMark
+        className={cn(
+          isLarge ? 'h-8 w-10' : 'h-7 w-9',
+          isLightForced ? 'text-[#38BDF8]' : 'text-brand-cyan'
+        )}
+      />
       {collapsed ? (
         <span className="sr-only">DeployMind</span>
       ) : (
         <span
           className={cn(
-            'truncate font-bold leading-none tracking-tight text-white',
-            isLarge ? 'text-[23px]' : 'text-[21px]'
+            'truncate font-bold leading-none tracking-[-0.02em]',
+            isLightForced ? 'text-white' : 'text-foreground',
+            isLarge ? 'text-[23px]' : 'text-[20px]'
           )}
         >
           DeployMind
@@ -51,7 +62,7 @@ export const BrandLogo = ({
   )
 
   const sharedClasses = cn(
-    'inline-flex items-center gap-2.5 rounded-lg text-white',
+    'inline-flex items-center gap-2.5 rounded-lg',
     collapsed && 'justify-center',
     className
   )

@@ -49,7 +49,7 @@ export const AnalysisResult = ({
     typeof result?.confidenceScore === 'number' &&
     Number.isFinite(result.confidenceScore)
   const compatibility = evaluateProviderCompatibility({
-    detectedFramework: result?.framework || null,
+    detectedFramework: result?.framework || result?.detectedFramework || null,
     providerCompatibility: result?.providerCompatibility || null,
     recommendedProvider: result?.recommendedProvider || null,
   })
@@ -87,7 +87,7 @@ export const AnalysisResult = ({
       {/* Completion banner */}
       <section
         aria-labelledby="analysis-complete-heading"
-        className="flex flex-col gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-5 sm:flex-row sm:items-center sm:justify-between"
+        className="flex flex-col gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-5 dark:border-emerald-800/60 dark:bg-emerald-950/35 sm:flex-row sm:items-center sm:justify-between"
       >
         <div className="flex min-w-0 items-start gap-3">
           <CircleCheck

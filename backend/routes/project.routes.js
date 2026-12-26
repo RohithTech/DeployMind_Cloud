@@ -22,8 +22,22 @@ import {
     reconcileProjectVersion,
     restoreProjectVersion,
     publishUpdatedProject,
-    updateDeploymentSettings
+    updateDeploymentSettings,
+    getProjectStagedUpload,
+    cancelProjectStagedUpload,
+    retryProjectSourceUpload
 } from "../controllers/project.controller.js";
+import {
+    submitAsyncProjectAnalysis,
+    submitAsyncRepositoryCreation,
+    getAsyncStagedUploadStatus,
+    getAsyncStagedAnalysisResult,
+    getAsyncStagedCreationResult,
+    listUserStagedOperations,
+    retryAsyncStagedOperation,
+    cancelAsyncStagedOperation,
+    getAsyncStagedOperationLogs
+} from "../controllers/stagedUploadAsync.controller.js";
 
 const router = express.Router();
 
@@ -33,7 +47,30 @@ router.get("/upload-config", authenticateUser, getUploadConfig);
 router.post("/analyze", authenticateUser, handleZipUpload, analyzeUploadedProject);
 
 // Upload project ZIP, extract safely, persist Project record, create GitHub repo, and push source files
-router.post("/upload", authenticateUser, handleZipUpload, uploadProject);
+router.post(
+    "/upload",
+    authenticateUser,
+    (req, res, next) => {
+        if (req.is("multipart/form-data")) {
+            return handleZipUpload(req, res, next);
+        }
+        return next();
+    },
+    uploadProject
+);
+router.get("/staged-uploads/:uploadId", authenticateUser, getProjectStagedUpload);
+router.delete("/staged-uploads/:uploadId", authenticateUser, cancelProjectStagedUpload);
+
+// Asynchronous BullMQ staged upload endpoints (Phase 10.6)
+router.get("/staged", authenticateUser, listUserStagedOperations);
+router.post("/staged/analyze", authenticateUser, handleZipUpload, submitAsyncProjectAnalysis);
+router.post("/staged/:uploadId/create-repository", authenticateUser, submitAsyncRepositoryCreation);
+router.get("/staged/:uploadId/status", authenticateUser, getAsyncStagedUploadStatus);
+router.get("/staged/:uploadId/analysis", authenticateUser, getAsyncStagedAnalysisResult);
+router.get("/staged/:uploadId/result", authenticateUser, getAsyncStagedCreationResult);
+router.post("/staged/:uploadId/retry", authenticateUser, retryAsyncStagedOperation);
+router.post("/staged/:uploadId/cancel", authenticateUser, cancelAsyncStagedOperation);
+router.get("/staged/:uploadId/logs", authenticateUser, getAsyncStagedOperationLogs);
 
 // Authenticated Project Management CRUD routes
 router.post("/", authenticateUser, createProject);
@@ -45,6 +82,7 @@ router.post("/:id/versions/:versionNumber/restore", authenticateUser, requirePro
 router.post("/:id/versions", authenticateUser, requireProjectOwnership, handleZipUpload, uploadProjectVersion);
 router.post("/:id/publish-update", authenticateUser, requireProjectOwnership, publishUpdatedProject);
 router.patch("/:id/deployment-settings", authenticateUser, requireProjectOwnership, updateDeploymentSettings);
+router.post("/:id/retry-source-upload", authenticateUser, requireProjectOwnership, retryProjectSourceUpload);
 router.get("/:id", authenticateUser, requireProjectOwnership, getProjectById);
 router.patch("/:id/archive", authenticateUser, requireProjectOwnership, archiveProject);
 router.patch("/:id/restore", authenticateUser, requireProjectOwnership, restoreProject);

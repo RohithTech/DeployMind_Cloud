@@ -43,9 +43,9 @@ export const ZipPreparationGuide = () => {
 
   return (
     <div className="space-y-5">
-      <header className="rounded-xl border border-violet-100 bg-accent/60 p-4 sm:p-5">
+      <header className="rounded-xl border border-primary/20 bg-accent/60 p-4 sm:p-5">
         <div className="flex items-start gap-3">
-          <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-white text-amber-600 shadow-sm">
+          <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-card text-amber-500 shadow-xs">
             <Folder className="size-6" aria-hidden="true" />
           </span>
           <div className="min-w-0">

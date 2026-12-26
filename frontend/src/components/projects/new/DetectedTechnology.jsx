@@ -11,8 +11,9 @@ const formatProjectType = (type) => {
 }
 
 export const DetectedTechnology = ({ result }) => {
+  const framework = result?.framework || result?.detectedFramework || null
   const compatibility = evaluateProviderCompatibility({
-    detectedFramework: result?.framework || null,
+    detectedFramework: framework,
     providerCompatibility: result?.providerCompatibility || null,
     recommendedProvider: result?.recommendedProvider || null,
   })
@@ -23,8 +24,8 @@ export const DetectedTechnology = ({ result }) => {
   const cards = [
     {
       label: 'Detected technology',
-      value: result?.framework || 'Unknown',
-      customIcon: <TechnologyIcon framework={result?.framework} variant="avatar" />,
+      value: framework || 'Unknown',
+      customIcon: <TechnologyIcon framework={framework} variant="avatar" />,
     },
     {
       label: 'Language',

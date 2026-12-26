@@ -544,6 +544,22 @@ const normalizeAnalysisResponse = (data, fallbackFilename) => {
 
   return {
     uploadedZipFilename: cleanString(data.uploadedZipFilename) || fallbackFilename || null,
+    uploadId: cleanString(data.uploadId),
+    expiresAt: cleanString(data.expiresAt),
+    zipSize:
+      typeof data.zipSize === 'number' && Number.isFinite(data.zipSize)
+        ? data.zipSize
+        : null,
+    eligibleFileCount:
+      typeof data.eligibleFileCount === 'number' &&
+      Number.isFinite(data.eligibleFileCount)
+        ? data.eligibleFileCount
+        : null,
+    ignoredFileCount:
+      typeof data.ignoredFileCount === 'number' &&
+      Number.isFinite(data.ignoredFileCount)
+        ? data.ignoredFileCount
+        : null,
     durationMs:
       typeof data.durationMs === 'number' && Number.isFinite(data.durationMs)
         ? data.durationMs
@@ -663,6 +679,24 @@ const UPLOAD_ERROR_MESSAGES = {
     'Protected project fields cannot be modified directly.',
   RETRY_OWNERSHIP_MISMATCH:
     'The retry token does not match this project or account.',
+  SOURCE_UPLOAD_STAGING_EXPIRED:
+    'Temporary staged files are unavailable. Upload the original ZIP again.',
+  SOURCE_UPLOAD_NOT_RETRYABLE:
+    'Source upload cannot be retried in the current project state.',
+  STAGED_UPLOAD_NOT_FOUND:
+    'Temporary project files were not found. Please select your ZIP file again.',
+  STAGED_UPLOAD_EXPIRED:
+    'Your temporary project files have expired. Please select your ZIP file again to continue.',
+  STAGED_UPLOAD_IN_PROGRESS:
+    'This upload is currently being processed. Please wait before trying again.',
+  STAGED_UPLOAD_ALREADY_CONSUMED:
+    'This project creation request was already completed.',
+  STAGED_UPLOAD_INTEGRITY_FAILED:
+    'Temporary project files failed integrity verification. Please select your ZIP file again.',
+  STAGING_STORAGE_UNAVAILABLE:
+    'Temporary project storage is unavailable. Please try again shortly.',
+  STAGED_UPLOAD_QUOTA_EXCEEDED:
+    'Temporary upload capacity is full. Cancel an unused upload and try again.',
 }
 
 export const normalizeUploadError = (error) => {
@@ -819,16 +853,33 @@ export const buildConfigDiff = (editedConfig, persistedConfig) => {
 }
 
 /**
- * Uploads the original ZIP archive to POST /api/projects/upload using multipart
- * FormData. Handles extraction, GitHub repository creation/reuse, source commit,
- * and MongoDB Project persistence in a single backend request.
- * Never retries automatically.
+ * Creates a project from either a staged uploadId or the legacy multipart ZIP
+ * contract. Staged creation sends no ZIP bytes and preserves the existing
+ * multipart API for backward compatibility.
  */
 export const uploadProject = async (data, options = {}) => {
-  const { file, name, visibility = 'private', description, projectId, retryToken } =
-    data || {}
+  const {
+    uploadId,
+    file,
+    name,
+    visibility = 'private',
+    description,
+    projectId,
+    retryToken,
+    buildConfig,
+  } = data || {}
 
-  if (!file) {
+  if (uploadId && file) {
+    throw {
+      isNormalizedUploadError: true,
+      canceled: false,
+      status: 400,
+      code: 'AMBIGUOUS_UPLOAD_REQUEST',
+      message: 'Send either a staged upload or a ZIP file, not both.',
+    }
+  }
+
+  if (!uploadId && !file) {
     throw {
       isNormalizedUploadError: true,
       canceled: false,
@@ -838,27 +889,54 @@ export const uploadProject = async (data, options = {}) => {
     }
   }
 
-  const formData = new FormData()
-  formData.append('file', file)
-  formData.append('name', String(name || '').trim())
-  formData.append('visibility', visibility === 'public' ? 'public' : 'private')
-
-  if (typeof description === 'string' && description.trim()) {
-    formData.append('description', description.trim())
-  }
-  if (typeof projectId === 'string' && projectId.trim()) {
-    formData.append('projectId', projectId.trim())
-  }
-  if (typeof retryToken === 'string' && retryToken.trim()) {
-    formData.append('retryToken', retryToken.trim())
-  }
-
   try {
-    const response = await api.post('/projects/upload', formData, {
-      signal: options.signal,
-      timeout: options.timeout ?? UPLOAD_TIMEOUT_MS,
-      onUploadProgress: options.onUploadProgress,
-    })
+    let response
+
+    if (uploadId) {
+      const body = {
+        uploadId,
+        name: String(name || '').trim(),
+        visibility: visibility === 'public' ? 'public' : 'private',
+      }
+      if (typeof description === 'string' && description.trim()) {
+        body.description = description.trim()
+      }
+      if (typeof projectId === 'string' && projectId.trim()) {
+        body.projectId = projectId.trim()
+      }
+      if (typeof retryToken === 'string' && retryToken.trim()) {
+        body.retryToken = retryToken.trim()
+      }
+      if (buildConfig && typeof buildConfig === 'object') {
+        body.buildConfig = buildConfig
+      }
+
+      response = await api.post('/projects/upload', body, {
+        signal: options.signal,
+        timeout: options.timeout ?? UPLOAD_TIMEOUT_MS,
+      })
+    } else {
+      const formData = new FormData()
+      formData.append('file', file)
+      formData.append('name', String(name || '').trim())
+      formData.append('visibility', visibility === 'public' ? 'public' : 'private')
+
+      if (typeof description === 'string' && description.trim()) {
+        formData.append('description', description.trim())
+      }
+      if (typeof projectId === 'string' && projectId.trim()) {
+        formData.append('projectId', projectId.trim())
+      }
+      if (typeof retryToken === 'string' && retryToken.trim()) {
+        formData.append('retryToken', retryToken.trim())
+      }
+
+      response = await api.post('/projects/upload', formData, {
+        signal: options.signal,
+        timeout: options.timeout ?? UPLOAD_TIMEOUT_MS,
+        onUploadProgress: options.onUploadProgress,
+      })
+    }
 
     const resData = response?.data
     if (!resData || resData.success !== true || !resData.projectId) {
@@ -904,6 +982,57 @@ export const uploadProject = async (data, options = {}) => {
   } catch (error) {
     throw normalizeUploadError(error)
   }
+}
+
+export const retryProjectSourceUpload = async (projectId) => {
+  if (!projectId) {
+    throw {
+      isNormalizedUploadError: true,
+      status: 400,
+      code: 'PROJECT_NOT_FOUND',
+      message: 'Project ID is required.',
+    }
+  }
+
+  try {
+    const response = await api.post(
+      `/projects/${encodeURIComponent(projectId)}/retry-source-upload`,
+      {},
+      { timeout: UPLOAD_TIMEOUT_MS }
+    )
+    const data = response?.data
+    if (!data || data.success !== true || !data.projectId) {
+      throw {
+        isNormalizedUploadError: true,
+        status: 500,
+        code: 'INVALID_RESPONSE',
+        uncertainOutcome: true,
+        message: 'The source upload result could not be confirmed.',
+      }
+    }
+    return data
+  } catch (error) {
+    throw normalizeUploadError(error)
+  }
+}
+
+export const cancelStagedProjectUpload = async (uploadId) => {
+  if (!uploadId) return
+
+  try {
+    const response = await api.delete(`/projects/staged-uploads/${encodeURIComponent(uploadId)}`)
+    return response?.data?.success === true
+  } catch {
+    return false
+  }
+}
+
+export const getStagedProjectUpload = async (uploadId) => {
+  if (!uploadId) return null
+  const response = await api.get(
+    `/projects/staged-uploads/${encodeURIComponent(uploadId)}`
+  )
+  return response?.data?.stagedUpload || null
 }
 
 /**
