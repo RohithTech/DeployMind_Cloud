@@ -213,9 +213,14 @@ test("Next.js SSR and Next.js static export both detected accurately without AI"
 
     const exportResult = await analyzeProjectRuleFirst(exportFiles, { aiAnalyzer: spy.analyze, silentLogs: true });
     assert.equal(spy.getCallCount(), 0);
+    assert.equal(exportResult.framework, "Next.js");
     assert.equal(exportResult.projectType, "static");
     assert.equal(exportResult.configuration.outputDir, "out");
-    assert.deepEqual(exportResult.supportedProviders, ["cloudflare", "render"]);
+    assert.equal(exportResult.configuration.buildCommand, "npm run build");
+    // Provider compatibility registry intentionally excludes Next.js until dedicated adapters are implemented
+    assert.deepEqual(exportResult.supportedProviders, []);
+    assert.equal(exportResult.providerCompatibility.cloudflare.supported, false);
+    assert.equal(exportResult.providerCompatibility.render.supported, false);
 });
 
 test("Nested parent directory in file list auto-detects project root", async () => {

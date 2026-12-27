@@ -544,7 +544,7 @@ test("Render provider routes, Cloudflare routes, and /api/rulebased/analyze-erro
         );
         const analyzeRes = await sendLocalHttpRequest(server.baseUrl, "/api/projects/analyze", {
             method: "POST",
-            headers: analyzeForm.headers,
+            headers: { ...auth.client.authHeader, ...analyzeForm.headers },
             body: analyzeForm.body
         });
         assert.equal(analyzeRes.status, 200);
@@ -558,6 +558,7 @@ test("Render provider routes, Cloudflare routes, and /api/rulebased/analyze-erro
         const errRes = await sendLocalHttpRequest(server.baseUrl, "/api/rulebased/analyze-error", {
             method: "POST",
             headers: {
+                ...auth.client.authHeader,
                 "Content-Type": "application/json",
                 "Content-Length": String(Buffer.byteLength(errPayload))
             },

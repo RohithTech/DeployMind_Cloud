@@ -55,13 +55,18 @@ test(
             const svc = createProjectService({ ProjectModel: TestProject });
             const ownerId = String(new mongoose.Types.ObjectId());
 
-            // 1. Reserve Project (initializes github: null, providers: { render: null, cloudflare: null })
+            // 1. Reserve Project (schema defaults github to an embedded object)
             const reserved = await svc.reserveProjectForUploadOrDeploy({
                 userId: ownerId,
                 name: "deploymind-upload-test-01",
                 visibility: "public"
             });
-            assert.equal(reserved.project.github, null);
+
+            // Simulate a legacy document where `github` was explicitly stored as null
+            await TestProject.collection.updateOne(
+                { _id: new mongoose.Types.ObjectId(reserved.project.id) },
+                { $set: { github: null } }
+            );
 
             // 2. Confirm raw dot-notation update into github: null fails with real MongoDB code 28
             await assert.rejects(

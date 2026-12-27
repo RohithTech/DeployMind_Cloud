@@ -420,7 +420,9 @@ test("HTTP Project CRUD: create, list, filter/search/paginate, get, update, soft
         });
         assert.equal(delRes.status, 200);
         assert.equal(delRes.json.project.status, "deleted");
-        assert.ok(delRes.json.project.deletedAt);
+        assert.equal(delRes.json.project.archived, true);
+        assert.equal(auth.deletedProjects.length, 1);
+        assert.ok(auth.deletedProjects[0].deletedAt);
 
         const afterDelList = await sendHttp(server.baseUrl, "/api/projects", { headers: auth.client.authHeader });
         assert.equal(afterDelList.json.projects.some((p) => p.id === projId), false);
@@ -974,7 +976,9 @@ test("Regression: PathNotViable (code 28) on null embedded docs, recovery reuse,
             name: "deploymind-upload-test-01",
             visibility: "public"
         });
-        assert.equal(reserved.project.github, null);
+        // Simulate legacy document where `github` was explicitly stored as null
+        const targetProj = auth.projects.find((p) => String(p._id) === String(reserved.project.id));
+        if (targetProj) targetProj.github = null;
 
         await assert.rejects(
             () => Project.findOneAndUpdate(

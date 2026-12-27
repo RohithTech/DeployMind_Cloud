@@ -618,21 +618,76 @@ const getFileByteSize = (file) => {
     return 0;
 };
 
+const isGitSha1 = (value) =>
+    typeof value === "string" && /^[a-f0-9]{40}$/i.test(value.trim());
+
+const computeContentDigest = (buffer) =>
+    crypto.createHash("sha256").update(buffer).digest("hex");
+
 const readFileContentBuffer = async (file) => {
-    if (Buffer.isBuffer(file?.content)) {
+    if (!file || typeof file !== "object") {
+        throw new GitHubServiceError(
+            "Invalid file entry supplied for GitHub upload.",
+            400,
+            "INVALID_UPLOAD_FILE"
+        );
+    }
+
+    if (Buffer.isBuffer(file.content)) {
         return file.content;
     }
-    if (typeof file?.content === "string") {
+
+    if (typeof file.content === "string") {
         return Buffer.from(file.content);
     }
-    if (typeof file?.fullPath === "string" && file.fullPath) {
-        return fs.promises.readFile(file.fullPath);
+
+    if (typeof file.fullPath === "string" && file.fullPath.trim()) {
+        const fileLabel = file.relativePath || file.fullPath;
+        let stat;
+        try {
+            stat = await fs.promises.stat(file.fullPath);
+        } catch (error) {
+            throw new GitHubServiceError(
+                `Source file "${fileLabel}" is missing or inaccessible (${error?.code || "READ_ERROR"}).`,
+                400,
+                "SOURCE_FILE_UNAVAILABLE"
+            );
+        }
+        if (!stat.isFile()) {
+            throw new GitHubServiceError(
+                `Source path "${fileLabel}" is not a regular file.`,
+                400,
+                "INVALID_UPLOAD_FILE"
+            );
+        }
+        try {
+            return await fs.promises.readFile(file.fullPath);
+        } catch (error) {
+            throw new GitHubServiceError(
+                `Failed to read source file "${fileLabel}" (${error?.code || "READ_ERROR"}).`,
+                500,
+                "SOURCE_FILE_READ_FAILED"
+            );
+        }
     }
-    return Buffer.alloc(0);
+
+    throw new GitHubServiceError(
+        `Source file "${file.relativePath || "unknown"}" is missing both buffered content and a valid fullPath.`,
+        400,
+        "INVALID_UPLOAD_FILE"
+    );
 };
 
-const createSingleBlobWithRetry = async (encodedOrg, encodedRepo, file, maxAttempts = 3) => {
-    const rawContent = await readFileContentBuffer(file);
+const createSingleBlobWithRetry = async (
+    encodedOrg,
+    encodedRepo,
+    file,
+    maxAttempts = 3,
+    preloadedContent = null
+) => {
+    const rawContent = preloadedContent !== null
+        ? preloadedContent
+        : await readFileContentBuffer(file);
     const encodedContent = rawContent.toString("base64");
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         try {
@@ -674,6 +729,75 @@ const createSingleBlobWithRetry = async (encodedOrg, encodedRepo, file, maxAttem
     }
 };
 
+const verifyTreeIntegrity = ({ files, treeItems, expectedByPath = null }) => {
+    if (!Array.isArray(files) || !Array.isArray(treeItems)) {
+        throw new GitHubServiceError(
+            "Repository tree integrity check received invalid input.",
+            500,
+            "CONTENT_INTEGRITY_ERROR"
+        );
+    }
+
+    if (treeItems.length !== files.length) {
+        throw new GitHubServiceError(
+            `Repository tree entry count mismatch: expected ${files.length}, got ${treeItems.length}.`,
+            502,
+            "CONTENT_INTEGRITY_ERROR"
+        );
+    }
+
+    const expectedPaths = new Set(files.map((f) => f.relativePath || f.path));
+    const seenPaths = new Set();
+    const digestByGitSha = new Map();
+
+    for (const item of treeItems) {
+        if (!item || !item.path || !item.sha) {
+            throw new GitHubServiceError(
+                "Repository tree contains an entry missing path or blob SHA.",
+                502,
+                "CONTENT_INTEGRITY_ERROR"
+            );
+        }
+        if (seenPaths.has(item.path)) {
+            throw new GitHubServiceError(
+                `Duplicate path "${item.path}" detected in Git tree.`,
+                502,
+                "CONTENT_INTEGRITY_ERROR"
+            );
+        }
+        if (!expectedPaths.has(item.path)) {
+            throw new GitHubServiceError(
+                `Unexpected path "${item.path}" detected in Git tree.`,
+                502,
+                "CONTENT_INTEGRITY_ERROR"
+            );
+        }
+        seenPaths.add(item.path);
+
+        if (expectedByPath && expectedByPath.has(item.path)) {
+            const expected = expectedByPath.get(item.path);
+            if (expected.blobSha && item.sha !== expected.blobSha) {
+                throw new GitHubServiceError(
+                    `Git tree entry "${item.path}" does not reference the expected blob SHA.`,
+                    502,
+                    "BLOB_CONTENT_INTEGRITY_MISMATCH"
+                );
+            }
+            if (expected.digest && isGitSha1(item.sha)) {
+                const lowerSha = item.sha.toLowerCase();
+                if (digestByGitSha.has(lowerSha) && digestByGitSha.get(lowerSha) !== expected.digest) {
+                    throw new GitHubServiceError(
+                        `Unexpected blob SHA collision detected for "${item.path}".`,
+                        502,
+                        "BLOB_COLLISION_DETECTED"
+                    );
+                }
+                digestByGitSha.set(lowerSha, expected.digest);
+            }
+        }
+    }
+};
+
 const createBlobsInBatches = async (
     org,
     repoName,
@@ -687,6 +811,8 @@ const createBlobsInBatches = async (
     const treeItems = [];
     const total = files.length;
     const blobShaByDigest = new Map();
+    const digestByGitSha = new Map();
+    const expectedByPath = new Map();
     let completedFiles = 0;
     let completedBytes = 0;
     const totalBytes = files.reduce(
@@ -698,20 +824,76 @@ const createBlobsInBatches = async (
         const batch = files.slice(i, i + batchSize);
         const batchResults = await Promise.all(
             batch.map(async (file) => {
+                if (!file || typeof file.relativePath !== "string" || !file.relativePath.trim()) {
+                    throw new GitHubServiceError(
+                        "Invalid upload entry: missing relativePath.",
+                        400,
+                        "INVALID_UPLOAD_FILE"
+                    );
+                }
+
+                // Read actual file bytes once per entry and reuse the same Buffer
+                // for content hashing, integrity validation, and blob upload.
+                const rawContent = await readFileContentBuffer(file);
+                const contentBytes = rawContent.length;
+                const digest = computeContentDigest(rawContent);
+                const expectedGitSha = computeGitBlobSha(rawContent);
+
                 let blobSha = null;
-                const digest = crypto.createHash("sha256")
-                    .update(file?.content || Buffer.alloc(0))
-                    .digest("hex");
                 if (blobShaByDigest.has(digest)) {
                     blobSha = blobShaByDigest.get(digest);
                 } else {
-                    const blob = await createSingleBlobWithRetry(encodedOrg, encodedRepo, file);
-                    blobSha = blob.sha;
+                    const blob = await createSingleBlobWithRetry(
+                        encodedOrg,
+                        encodedRepo,
+                        file,
+                        3,
+                        rawContent
+                    );
+                    blobSha = blob?.sha;
+                    if (!blobSha || typeof blobSha !== "string") {
+                        throw new GitHubServiceError(
+                            `GitHub did not return a blob SHA for "${file.relativePath}".`,
+                            502,
+                            "GITHUB_BLOB_UPLOAD_FAILED"
+                        );
+                    }
+
+                    // For real 40-char Git SHA-1 responses, enforce exact byte-level
+                    // identity and reject any unexpected SHA collision across distinct contents.
+                    if (isGitSha1(blobSha)) {
+                        const normalizedSha = blobSha.toLowerCase();
+                        if (normalizedSha !== expectedGitSha.toLowerCase()) {
+                            throw new GitHubServiceError(
+                                `Uploaded blob integrity mismatch for "${file.relativePath}".`,
+                                502,
+                                "BLOB_CONTENT_INTEGRITY_MISMATCH",
+                                {
+                                    file: file.relativePath,
+                                    expectedBlobSha: expectedGitSha,
+                                    actualBlobSha: blobSha
+                                }
+                            );
+                        }
+                        if (
+                            digestByGitSha.has(normalizedSha) &&
+                            digestByGitSha.get(normalizedSha) !== digest
+                        ) {
+                            throw new GitHubServiceError(
+                                `Unexpected blob SHA reuse detected across different file contents for "${file.relativePath}".`,
+                                502,
+                                "BLOB_COLLISION_DETECTED"
+                            );
+                        }
+                        digestByGitSha.set(normalizedSha, digest);
+                    }
+
                     blobShaByDigest.set(digest, blobSha);
                 }
 
+                expectedByPath.set(file.relativePath, { blobSha, digest, size: contentBytes });
                 completedFiles += 1;
-                completedBytes += file?.content?.length || 0;
+                completedBytes += contentBytes;
                 if (typeof onProgress === "function") {
                     onProgress({
                         operationId,
@@ -719,7 +901,7 @@ const createBlobsInBatches = async (
                         completedFiles,
                         totalFiles: total,
                         completedBytes,
-                        totalBytes
+                        totalBytes: Math.max(totalBytes, completedBytes)
                     });
                 }
 
@@ -739,6 +921,8 @@ const createBlobsInBatches = async (
             });
         }
     }
+
+    verifyTreeIntegrity({ files, treeItems, expectedByPath });
 
     return treeItems;
 };
@@ -995,11 +1179,14 @@ export const replaceRepositorySnapshot = async ({
     for (const file of files) {
         const content = await readFileContentBuffer(file);
         const blobSha = computeGitBlobSha(content);
+        const digest = computeContentDigest(content);
         desiredEntries.push({
             path: file.relativePath,
             mode: "100644",
             type: "blob",
             sha: blobSha,
+            digest,
+            size: content.length,
             fullPath: file.fullPath || null,
             relativePath: file.relativePath,
             needsUpload: !existingBlobBySha.has(blobSha),
@@ -1035,7 +1222,14 @@ export const replaceRepositorySnapshot = async ({
         const uploadedItems = await createBlobsInBatches(
             org,
             repoName,
-            filesToUpload.map((e) => ({ relativePath: e.path, content: e.content }))
+            filesToUpload.map((e) => ({
+                relativePath: e.path,
+                fullPath: e.fullPath,
+                size: e.size,
+                ...(Buffer.isBuffer(e.content) || typeof e.content === "string"
+                    ? { content: e.content }
+                    : {})
+            }))
         );
         for (const item of uploadedItems) {
             uploadedByPath.set(item.path, item.sha);
@@ -1048,6 +1242,19 @@ export const replaceRepositorySnapshot = async ({
         type: "blob",
         sha: uploadedByPath.get(e.path) || e.sha
     }));
+
+    const expectedSnapshotByPath = new Map(
+        desiredEntries.map((e) => {
+            const uploadedSha = uploadedByPath.get(e.path);
+            const expectedSha = uploadedSha && !isGitSha1(uploadedSha) ? uploadedSha : e.sha;
+            return [e.path, { blobSha: expectedSha, digest: e.digest, size: e.size }];
+        })
+    );
+    verifyTreeIntegrity({
+        files: desiredEntries,
+        treeItems: fullTreeItems,
+        expectedByPath: expectedSnapshotByPath
+    });
 
     // 7. Create complete replacement tree WITHOUT base_tree so deleted files are omitted cleanly
     const newTree = await githubRequest(

@@ -398,6 +398,7 @@ export const uploadProject = async (req, res) => {
     let commitShaResult = null;
     let responseStatus = 500;
     let responseBody = null;
+    let uploadedZipFilename = req.file ? req.file.originalname : null;
 
     try {
         if (!req.user || !req.user.id) {
@@ -471,7 +472,6 @@ export const uploadProject = async (req, res) => {
                 : null;
 
         let extraction = null;
-        let uploadedZipFilename = req.file ? req.file.originalname : null;
 
         // 1. Staged upload: integrity-check and reuse already extracted validated files.
         // Multipart requests retain the backward-compatible one-off extraction path.
@@ -945,6 +945,8 @@ export const uploadProject = async (req, res) => {
             );
         }
     }
+
+    return res.status(responseStatus).json(responseBody);
 };
 
 export const getProjectStagedUpload = async (req, res) => {
@@ -985,8 +987,6 @@ export const cancelProjectStagedUpload = async (req, res) => {
             message: error.message || "Unable to cancel staged upload."
         });
     }
-
-    return res.status(responseStatus).json(responseBody);
 };
 
 export const retryProjectSourceUpload = async (req, res) => {

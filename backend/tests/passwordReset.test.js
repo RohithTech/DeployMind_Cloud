@@ -50,6 +50,15 @@ const matchesFilter = (doc, filter) => {
                 }
                 continue;
             }
+            if ("$type" in val) {
+                if (val.$type === "string" && typeof doc[key] !== "string") {
+                    return false;
+                }
+                if (val.$type !== "string" && typeof doc[key] !== val.$type) {
+                    return false;
+                }
+                continue;
+            }
         }
         if (val === null) {
             if (doc[key] !== null && doc[key] !== undefined) return false;

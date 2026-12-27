@@ -5,9 +5,10 @@ import path from "node:path";
 import os from "node:os";
 import http from "node:http";
 import zlib from "node:zlib";
+import { execFileSync } from "node:child_process";
 
 import app from "../server.js";
-import { extractAndValidateZip, MAX_EXTRACTED_FILES, MAX_UNCOMPRESSED_BYTES } from "../services/zip.service.js";
+import { extractAndValidateZip, MAX_EXTRACTED_FILES, MAX_UNCOMPRESSED_BYTES, MAX_SOURCE_FILE_BYTES } from "../services/zip.service.js";
 import {
     ValidationError,
     normalizeVisibility,
@@ -17,7 +18,7 @@ import {
     shouldExcludeRelativePath
 } from "../utils/fileValidator.js";
 import { cleanupPaths, UPLOADS_DIR, EXTRACTED_DIR } from "../utils/cleanup.js";
-import { buildZipBuffer } from "./testHelpers.js";
+import { buildZipBuffer, createInMemoryAuthAndProjectMocks } from "./testHelpers.js";
 
 const buildCustomZipBuffer = (entries) => {
     const localParts = [];
@@ -176,31 +177,103 @@ test("zip.service: blocks Zip Slip traversal, symlinks, zip bombs, and excessive
             (err) => err instanceof ValidationError && err.code === "SYMLINK_NOT_ALLOWED"
         );
 
-        // 4. Zip Bomb (deflated 51 MB payload -> ~50 KB compressed)
-        const bombZipPath = path.join(dir, "bomb.zip");
-        await fs.writeFile(bombZipPath, buildCustomZipBuffer([
+        // 4a. Per-file size limit (> MAX_SOURCE_FILE_SIZE_MB) tested with a genuinely valid
+        // deflated ZIP entry inside an isolated subprocess (1 MB per-file / 10 MB total)
+        // to avoid malformed ZIP header errors or allocating 95 MB in RAM.
+        const largeFileZipPath = path.join(dir, "large-file.zip");
+        await fs.writeFile(largeFileZipPath, buildCustomZipBuffer([
             {
                 name: "huge.js",
-                content: Buffer.alloc(MAX_UNCOMPRESSED_BYTES + 1024, 0x41),
+                content: Buffer.alloc(1100 * 1024, 0x41),
                 deflate: true
             }
         ]));
-        await assert.rejects(
-            () => extractAndValidateZip(bombZipPath, path.join(dir, "ext4")),
-            (err) => err instanceof ValidationError && err.code === "ZIP_BOMB_DETECTED"
-        );
+        const largeFileExtDir = path.join(dir, "ext4a");
+        const zipServiceUrl = new URL("../services/zip.service.js", import.meta.url).href;
+        const largeFileScript = [
+            `import { extractAndValidateZip } from ${JSON.stringify(zipServiceUrl)};`,
+            `try {`,
+            `  await extractAndValidateZip(${JSON.stringify(largeFileZipPath)}, ${JSON.stringify(largeFileExtDir)});`,
+            `  process.exit(2);`,
+            `} catch (err) {`,
+            `  if (err && err.code === "SOURCE_FILE_TOO_LARGE") process.exit(0);`,
+            `  console.error(err?.code || err?.message || err);`,
+            `  process.exit(1);`,
+            `}`
+        ].join(" ");
+        execFileSync(process.execPath, ["--input-type=module", "-e", largeFileScript], {
+            env: {
+                ...process.env,
+                MAX_EXTRACTED_SIZE_MB: "10",
+                MAX_SOURCE_FILE_SIZE_MB: "1"
+            },
+            stdio: "pipe"
+        });
 
-        // 5. Too many files (> MAX_EXTRACTED_FILES)
-        const manyEntries = Array.from({ length: MAX_EXTRACTED_FILES + 1 }, (_, i) => ({
+        // 4b. Zip Bomb (aggregate extracted size > MAX_EXTRACTED_SIZE_MB) tested in an isolated
+        // subprocess with small limits (1 MB total / 10 MB per-file) to avoid allocating 2 GB in RAM.
+        const bombZipPath = path.join(dir, "bomb.zip");
+        await fs.writeFile(bombZipPath, buildCustomZipBuffer([
+            {
+                name: "huge-a.js",
+                content: Buffer.alloc(700 * 1024, 0x41),
+                deflate: true
+            },
+            {
+                name: "huge-b.js",
+                content: Buffer.alloc(700 * 1024, 0x42),
+                deflate: true
+            }
+        ]));
+        const bombExtDir = path.join(dir, "ext4b");
+        const script = [
+            `import { extractAndValidateZip } from ${JSON.stringify(zipServiceUrl)};`,
+            `try {`,
+            `  await extractAndValidateZip(${JSON.stringify(bombZipPath)}, ${JSON.stringify(bombExtDir)});`,
+            `  process.exit(2);`,
+            `} catch (err) {`,
+            `  if (err && err.code === "ZIP_BOMB_DETECTED") process.exit(0);`,
+            `  console.error(err?.code || err?.message || err);`,
+            `  process.exit(1);`,
+            `}`
+        ].join(" ");
+        execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+            env: {
+                ...process.env,
+                MAX_EXTRACTED_SIZE_MB: "1",
+                MAX_SOURCE_FILE_SIZE_MB: "10"
+            },
+            stdio: "pipe"
+        });
+
+        // 5. Too many files (> MAX_SOURCE_FILES) tested in an isolated subprocess with a
+        // small limit (5 files) so we exercise the exact production validation without
+        // writing and deleting 25,001 files on NTFS.
+        const manyEntries = Array.from({ length: 6 }, (_, i) => ({
             name: `f/file-${i}.js`,
             content: "x"
         }));
         const manyZipPath = path.join(dir, "many.zip");
         await fs.writeFile(manyZipPath, buildZipBuffer(manyEntries));
-        await assert.rejects(
-            () => extractAndValidateZip(manyZipPath, path.join(dir, "ext5")),
-            (err) => err instanceof ValidationError && err.code === "TOO_MANY_FILES"
-        );
+        const manyExtDir = path.join(dir, "ext5");
+        const manyScript = [
+            `import { extractAndValidateZip } from ${JSON.stringify(zipServiceUrl)};`,
+            `try {`,
+            `  await extractAndValidateZip(${JSON.stringify(manyZipPath)}, ${JSON.stringify(manyExtDir)});`,
+            `  process.exit(2);`,
+            `} catch (err) {`,
+            `  if (err && err.code === "TOO_MANY_FILES") process.exit(0);`,
+            `  console.error(err?.code || err?.message || err);`,
+            `  process.exit(1);`,
+            `}`
+        ].join(" ");
+        execFileSync(process.execPath, ["--input-type=module", "-e", manyScript], {
+            env: {
+                ...process.env,
+                MAX_SOURCE_FILES: "5"
+            },
+            stdio: "pipe"
+        });
     });
 });
 
@@ -296,6 +369,7 @@ test("fileValidator helpers: visibility, MIME checks, recognized manifests, and 
 });
 
 test("HTTP server & upload middleware: health check, invalid JSON, 404, non-ZIP rejection, and temp cleanup", async () => {
+    const auth = createInMemoryAuthAndProjectMocks({ createClient: true });
     const server = await startServer();
     try {
         // GET /
@@ -325,6 +399,7 @@ test("HTTP server & upload middleware: health check, invalid JSON, 404, non-ZIP 
         badFileForm.append("file", new Blob(["hello"], { type: "text/plain" }), "readme.txt");
         const badFileRes = await fetch(`${server.baseUrl}/api/projects/analyze`, {
             method: "POST",
+            headers: auth.client.authHeader,
             body: badFileForm
         });
         const badFileBody = await badFileRes.json();
@@ -338,7 +413,8 @@ test("HTTP server & upload middleware: health check, invalid JSON, 404, non-ZIP 
         await assert.rejects(() => fs.access(rejectedCtx.uploadDir), { code: "ENOENT" });
         await assert.rejects(() => fs.access(rejectedCtx.extractDir), { code: "ENOENT" });
 
-        // Valid ZIP upload processed and per-request temp directories cleaned in finally
+        // Valid ZIP upload on /api/projects/analyze (stageUploads: true) retains staged files
+        // for subsequent repository creation; clean up staged dirs in test teardown.
         const validZipBuf = buildZipBuffer([
             { name: "index.html", content: "<!doctype html><html><body><h1>OK</h1></body></html>" }
         ]);
@@ -346,6 +422,7 @@ test("HTTP server & upload middleware: health check, invalid JSON, 404, non-ZIP 
         validForm.append("file", new Blob([validZipBuf], { type: "application/zip" }), "site.zip");
         const validRes = await fetch(`${server.baseUrl}/api/projects/analyze`, {
             method: "POST",
+            headers: auth.client.authHeader,
             body: validForm
         });
         const validBody = await validRes.json();
@@ -355,9 +432,16 @@ test("HTTP server & upload middleware: health check, invalid JSON, 404, non-ZIP 
         const validCtx = server.getLastUploadContext();
         assert.ok(validCtx?.uploadId);
         assert.notEqual(validCtx.uploadId, rejectedCtx.uploadId);
-        await assert.rejects(() => fs.access(validCtx.uploadDir), { code: "ENOENT" });
-        await assert.rejects(() => fs.access(validCtx.extractDir), { code: "ENOENT" });
+        if (validBody.uploadId) {
+            // Staged upload retained intentionally for follow-up POST /api/projects/upload
+            await fs.access(validCtx.extractDir);
+            await cleanupPaths(validCtx.uploadDir, validCtx.extractDir);
+        } else {
+            await assert.rejects(() => fs.access(validCtx.uploadDir), { code: "ENOENT" });
+            await assert.rejects(() => fs.access(validCtx.extractDir), { code: "ENOENT" });
+        }
     } finally {
+        auth.restore();
         await server.close();
     }
 });

@@ -30,7 +30,7 @@ import {
     executeWithBoundedRetries
 } from "../utils/analysis.utils.js";
 import { ValidationError } from "../utils/fileValidator.js";
-import { buildZipBuffer, makeFile } from "./testHelpers.js";
+import { buildZipBuffer, makeFile, createInMemoryAuthAndProjectMocks } from "./testHelpers.js";
 
 const VALID_ANALYSIS_OBJ = {
     projectType: "Static Frontend SPA",
@@ -539,6 +539,7 @@ test("aiManager, analysis.utils, and errorAnalyzer: config validation, availabil
 });
 
 test("HTTP AI routes: /api/gemini/*, /api/groq/*, and /api/projects/analyze overrides", async () => {
+    const auth = createInMemoryAuthAndProjectMocks({ createAdmin: true, createClient: true });
     const server = await startLocalServer();
     try {
         const zipBuf = buildZipBuffer([
@@ -567,14 +568,16 @@ test("HTTP AI routes: /api/gemini/*, /api/groq/*, and /api/projects/analyze over
                 usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 10, totalTokenCount: 25 }
             }),
             async () => {
-                const testRes = await sendLocalHttpRequest(server.baseUrl, "/api/gemini/test");
+                const testRes = await sendLocalHttpRequest(server.baseUrl, "/api/gemini/test", {
+                    headers: auth.admin.authHeader
+                });
                 assert.equal(testRes.status, 200);
                 assert.equal(testRes.json.connected, true);
 
                 const form = buildMultipartPayload({}, { fieldName: "file", filename: "app.zip", buffer: zipBuf });
                 const analyzeRes = await sendLocalHttpRequest(server.baseUrl, "/api/gemini/analyze", {
                     method: "POST",
-                    headers: form.headers,
+                    headers: { ...auth.client.authHeader, ...form.headers },
                     body: form.body
                 });
                 assert.equal(analyzeRes.status, 200);
@@ -583,7 +586,9 @@ test("HTTP AI routes: /api/gemini/*, /api/groq/*, and /api/projects/analyze over
         );
 
         await withEnvAndFetch({ GEMINI_API_KEY: "" }, null, async () => {
-            const failRes = await sendLocalHttpRequest(server.baseUrl, "/api/gemini/test");
+            const failRes = await sendLocalHttpRequest(server.baseUrl, "/api/gemini/test", {
+                headers: auth.admin.authHeader
+            });
             assert.equal(failRes.status, 500);
             assert.equal(failRes.json.connected, false);
         });
@@ -608,14 +613,16 @@ test("HTTP AI routes: /api/gemini/*, /api/groq/*, and /api/projects/analyze over
                 });
             },
             async () => {
-                const testRes = await sendLocalHttpRequest(server.baseUrl, "/api/groq/test");
+                const testRes = await sendLocalHttpRequest(server.baseUrl, "/api/groq/test", {
+                    headers: auth.admin.authHeader
+                });
                 assert.equal(testRes.status, 200);
                 assert.equal(testRes.json.connected, true);
 
                 const form = buildMultipartPayload({}, { fieldName: "file", filename: "app.zip", buffer: zipBuf });
                 const analyzeRes = await sendLocalHttpRequest(server.baseUrl, "/api/groq/analyze", {
                     method: "POST",
-                    headers: form.headers,
+                    headers: { ...auth.client.authHeader, ...form.headers },
                     body: form.body
                 });
                 assert.equal(analyzeRes.status, 200);
@@ -624,7 +631,9 @@ test("HTTP AI routes: /api/gemini/*, /api/groq/*, and /api/projects/analyze over
         );
 
         await withEnvAndFetch({ GROQ_API_KEY: "" }, null, async () => {
-            const failRes = await sendLocalHttpRequest(server.baseUrl, "/api/groq/test");
+            const failRes = await sendLocalHttpRequest(server.baseUrl, "/api/groq/test", {
+                headers: auth.admin.authHeader
+            });
             assert.equal(failRes.status, 500);
             assert.equal(failRes.json.connected, false);
         });
@@ -641,7 +650,7 @@ test("HTTP AI routes: /api/gemini/*, /api/groq/*, and /api/projects/analyze over
             );
             const res = await sendLocalHttpRequest(server.baseUrl, "/api/projects/analyze", {
                 method: "POST",
-                headers: form.headers,
+                headers: { ...auth.client.authHeader, ...form.headers },
                 body: form.body
             });
             assert.equal(res.status, 503);
@@ -652,12 +661,17 @@ test("HTTP AI routes: /api/gemini/*, /api/groq/*, and /api/projects/analyze over
         const emptyErrPayload = JSON.stringify({});
         const emptyErrRes = await sendLocalHttpRequest(server.baseUrl, "/api/rulebased/analyze-error", {
             method: "POST",
-            headers: { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(emptyErrPayload)) },
+            headers: {
+                ...auth.client.authHeader,
+                "Content-Type": "application/json",
+                "Content-Length": String(Buffer.byteLength(emptyErrPayload))
+            },
             body: emptyErrPayload
         });
         assert.equal(emptyErrRes.status, 400);
         assert.equal(emptyErrRes.json.code, "MISSING_ERROR_INPUT");
     } finally {
+        auth.restore();
         await server.close();
     }
 });

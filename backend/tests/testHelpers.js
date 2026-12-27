@@ -5,6 +5,9 @@ import mongoose from "mongoose";
 import { User } from "../models/user.model.js";
 import { RefreshToken } from "../models/refreshToken.model.js";
 import { Project, NON_DELETED_PROJECT_STATUSES } from "../models/project.model.js";
+import { ProjectVersion } from "../models/projectVersion.model.js";
+import { DeletedProject } from "../models/deletedProject.model.js";
+import { StagedUpload } from "../models/stagedUpload.model.js";
 import { signAccessToken } from "../services/token.service.js";
 
 const getByPath = (obj, dotPath) => {
@@ -79,9 +82,33 @@ const matchesFilter = (doc, filter = {}) => {
             if (typeof val !== "string" || !cond.test(val)) return false;
             continue;
         }
-        if (cond && typeof cond === "object" && !Array.isArray(cond) && !(cond instanceof mongoose.Types.ObjectId)) {
-            if ("$in" in cond && !cond.$in.includes(val)) return false;
+        if (cond && typeof cond === "object" && !Array.isArray(cond) && !(cond instanceof mongoose.Types.ObjectId) && !(cond instanceof Date)) {
+            if ("$in" in cond && !cond.$in.map(String).includes(String(val))) return false;
             if ("$ne" in cond && String(val) === String(cond.$ne)) return false;
+            if ("$exists" in cond) {
+                const exists = val !== undefined;
+                if (Boolean(cond.$exists) !== exists) return false;
+            }
+            if ("$gt" in cond) {
+                const vTime = val instanceof Date ? val.getTime() : val;
+                const cTime = cond.$gt instanceof Date ? cond.$gt.getTime() : cond.$gt;
+                if (vTime === undefined || vTime === null || !(vTime > cTime)) return false;
+            }
+            if ("$gte" in cond) {
+                const vTime = val instanceof Date ? val.getTime() : val;
+                const cTime = cond.$gte instanceof Date ? cond.$gte.getTime() : cond.$gte;
+                if (vTime === undefined || vTime === null || !(vTime >= cTime)) return false;
+            }
+            if ("$lt" in cond) {
+                const vTime = val instanceof Date ? val.getTime() : val;
+                const cTime = cond.$lt instanceof Date ? cond.$lt.getTime() : cond.$lt;
+                if (vTime === undefined || vTime === null || !(vTime < cTime)) return false;
+            }
+            if ("$lte" in cond) {
+                const vTime = val instanceof Date ? val.getTime() : val;
+                const cTime = cond.$lte instanceof Date ? cond.$lte.getTime() : cond.$lte;
+                if (vTime === undefined || vTime === null || !(vTime <= cTime)) return false;
+            }
             if ("$type" in cond) {
                 if (cond.$type === "number" && typeof val !== "number") return false;
                 if (cond.$type === "string" && typeof val !== "string") return false;
@@ -97,17 +124,64 @@ const matchesFilter = (doc, filter = {}) => {
     return true;
 };
 
+const applyUpdateOperators = (target, update = {}, { isInsert = false } = {}) => {
+    if (!update || typeof update !== "object" || Array.isArray(update)) {
+        return;
+    }
+    if (isInsert && update.$setOnInsert) {
+        for (const [k, v] of Object.entries(update.$setOnInsert)) {
+            setByPath(target, k, cloneDoc(v));
+        }
+    }
+    if (update.$set) {
+        for (const [k, v] of Object.entries(update.$set)) {
+            setByPath(target, k, cloneDoc(v));
+        }
+    }
+    if (update.$inc) {
+        for (const [k, v] of Object.entries(update.$inc)) {
+            const cur = getByPath(target, k);
+            setByPath(target, k, (typeof cur === "number" ? cur : 0) + Number(v));
+        }
+    }
+    if (update.$push) {
+        for (const [k, v] of Object.entries(update.$push)) {
+            const cur = getByPath(target, k);
+            const arr = Array.isArray(cur) ? cur : [];
+            if (v && typeof v === "object" && "$each" in v && Array.isArray(v.$each)) {
+                arr.push(...v.$each.map(cloneDoc));
+            } else {
+                arr.push(cloneDoc(v));
+            }
+            setByPath(target, k, arr);
+        }
+    }
+};
+
 const makeChainableQuery = (resolveFn) => {
     let sortSpec = null;
     let skipCount = 0;
     let limitCount = null;
-    const execute = async () => resolveFn({ sortSpec, skipCount, limitCount });
+    let pendingPromise = null;
+    const execute = () => {
+        if (!pendingPromise) {
+            pendingPromise = Promise.resolve().then(() =>
+                resolveFn({ sortSpec, skipCount, limitCount })
+            );
+        }
+        return pendingPromise;
+    };
     const q = {
         sort(spec) { sortSpec = spec; return q; },
         skip(n) { skipCount = n; return q; },
         limit(n) { limitCount = n; return q; },
+        select() { return q; },
+        session() { return q; },
         lean() { return execute(); },
-        then(onFulfilled, onRejected) { return execute().then(onFulfilled, onRejected); }
+        exec() { return execute(); },
+        then(onFulfilled, onRejected) { return execute().then(onFulfilled, onRejected); },
+        catch(onRejected) { return execute().catch(onRejected); },
+        finally(onFinally) { return execute().finally(onFinally); }
     };
     return q;
 };
@@ -185,6 +259,9 @@ export const createInMemoryAuthAndProjectMocks = (options = {}) => {
     const users = new Map();
     const activeSessions = new Set();
     const projects = [];
+    const projectVersions = [];
+    const deletedProjects = [];
+    const stagedUploads = [];
     const mocks = [];
 
     const createTestUser = ({ role = "client", status = "active", name = "Test User", email = null } = {}) => {
@@ -315,6 +392,222 @@ export const createInMemoryAuthAndProjectMocks = (options = {}) => {
         })
     );
 
+    mocks.push(
+        mock.method(Project, "updateOne", async (filter, update) => {
+            const idx = projects.findIndex((p) => matchesFilter(p, filter));
+            if (idx === -1) return { matchedCount: 0, modifiedCount: 0 };
+            const candidate = cloneDoc(projects[idx]);
+            applyUpdateOperators(candidate, update);
+            candidate.updatedAt = new Date();
+            projects[idx] = candidate;
+            return { matchedCount: 1, modifiedCount: 1 };
+        })
+    );
+
+    // Mock mongoose.connection.startSession so transactional services
+    // (createProjectVersion, archiveDeletedProject) execute deterministically
+    // against in-memory mocks instead of waiting 10s for MongoDB buffering.
+    mocks.push(
+        mock.method(mongoose.connection, "startSession", async () => ({
+            withTransaction: async (fn) => fn(),
+            endSession: async () => {},
+            abortTransaction: async () => {},
+            commitTransaction: async () => {},
+            inTransaction: () => true
+        }))
+    );
+
+    // ProjectVersion in-memory mock (prevents 10s Mongoose buffering timeouts during upload tests)
+    const normalizeVersionDoc = (doc) => {
+        const now = new Date();
+        const cloned = cloneDoc(doc || {});
+        if (!cloned._id) cloned._id = new mongoose.Types.ObjectId();
+        if (Array.isArray(cloned.versions)) {
+            cloned.versions = cloned.versions.map((v) => {
+                const entry = cloneDoc(v);
+                if (!entry._id) entry._id = new mongoose.Types.ObjectId();
+                return entry;
+            });
+        }
+        cloned.createdAt = cloned.createdAt || now;
+        cloned.updatedAt = cloned.updatedAt || now;
+        return cloned;
+    };
+
+    mocks.push(
+        mock.method(ProjectVersion, "findOne", (filter) => makeChainableQuery(() => {
+            const found = projectVersions.find((v) => matchesFilter(v, filter));
+            return found ? cloneDoc(found) : null;
+        }))
+    );
+
+    mocks.push(
+        mock.method(ProjectVersion, "find", (filter) => makeChainableQuery(() =>
+            projectVersions.filter((v) => matchesFilter(v, filter)).map(cloneDoc)
+        ))
+    );
+
+    mocks.push(
+        mock.method(ProjectVersion, "deleteOne", async (filter) => {
+            const idx = projectVersions.findIndex((v) => matchesFilter(v, filter));
+            if (idx === -1) return { deletedCount: 0 };
+            projectVersions.splice(idx, 1);
+            return { deletedCount: 1 };
+        })
+    );
+
+    mocks.push(
+        mock.method(ProjectVersion, "create", async (input) => {
+            if (Array.isArray(input)) {
+                const created = input.map((doc) => {
+                    const rec = normalizeVersionDoc(doc);
+                    projectVersions.push(rec);
+                    return { ...cloneDoc(rec), toObject: () => cloneDoc(rec) };
+                });
+                return created;
+            }
+            const rec = normalizeVersionDoc(input);
+            projectVersions.push(rec);
+            return { ...cloneDoc(rec), toObject: () => cloneDoc(rec) };
+        })
+    );
+
+    mocks.push(
+        mock.method(ProjectVersion, "updateOne", async (filter, update) => {
+            const idx = projectVersions.findIndex((v) => matchesFilter(v, filter));
+            if (idx === -1) return { matchedCount: 0, modifiedCount: 0 };
+            const candidate = cloneDoc(projectVersions[idx]);
+            applyUpdateOperators(candidate, update);
+            if (Array.isArray(candidate.versions)) {
+                candidate.versions = candidate.versions.map((v) =>
+                    v && !v._id ? { ...v, _id: new mongoose.Types.ObjectId() } : v
+                );
+            }
+            candidate.updatedAt = new Date();
+            projectVersions[idx] = candidate;
+            return { matchedCount: 1, modifiedCount: 1 };
+        })
+    );
+
+    mocks.push(
+        mock.method(ProjectVersion, "aggregate", (pipeline = []) => makeChainableQuery(() => {
+            const matchStage = pipeline.find((s) => s && s.$match);
+            const matched = matchStage
+                ? projectVersions.filter((v) => matchesFilter(v, matchStage.$match))
+                : projectVersions;
+            if (matched.length === 0) return [];
+            const doc = matched[0];
+            const versions = Array.isArray(doc.versions) ? doc.versions : [];
+            const hasCount = pipeline.some((s) => s && s.$project && (s.$project.totalCount || s.$project.count));
+            if (hasCount) {
+                return [{
+                    _id: doc._id,
+                    projectId: doc.projectId,
+                    totalCount: versions.length,
+                    count: versions.length,
+                    versions: cloneDoc(versions)
+                }];
+            }
+            return matched.map(cloneDoc);
+        }))
+    );
+
+    // DeletedProject in-memory mock (supports soft-delete archival without real MongoDB)
+    mocks.push(
+        mock.method(DeletedProject, "findOne", (filter) => makeChainableQuery(() => {
+            const found = deletedProjects.find((d) => matchesFilter(d, filter));
+            return found ? cloneDoc(found) : null;
+        }))
+    );
+
+    mocks.push(
+        mock.method(DeletedProject, "findOneAndUpdate", (filter, update, opts = {}) => makeChainableQuery(() => {
+            const idx = deletedProjects.findIndex((d) => matchesFilter(d, filter));
+            if (idx === -1) {
+                if (!opts.upsert) return null;
+                const now = new Date();
+                const created = {
+                    _id: new mongoose.Types.ObjectId(),
+                    createdAt: now,
+                    updatedAt: now
+                };
+                for (const [k, v] of Object.entries(filter || {})) {
+                    if (!k.startsWith("$") && (v === null || typeof v !== "object" || v instanceof mongoose.Types.ObjectId)) {
+                        setByPath(created, k, cloneDoc(v));
+                    }
+                }
+                applyUpdateOperators(created, update, { isInsert: true });
+                deletedProjects.push(created);
+                return cloneDoc(created);
+            }
+            const candidate = cloneDoc(deletedProjects[idx]);
+            applyUpdateOperators(candidate, update, { isInsert: false });
+            candidate.updatedAt = new Date();
+            deletedProjects[idx] = candidate;
+            const returnAfter = opts.returnDocument === "after" || Boolean(opts.new);
+            return returnAfter ? cloneDoc(candidate) : cloneDoc(deletedProjects[idx]);
+        }))
+    );
+
+    // StagedUpload in-memory mock (supports POST /api/projects/analyze with stageUploads: true)
+    mocks.push(
+        mock.method(StagedUpload, "countDocuments", async (filter) =>
+            stagedUploads.filter((s) => matchesFilter(s, filter)).length
+        )
+    );
+
+    mocks.push(
+        mock.method(StagedUpload, "create", async (doc) => {
+            const now = new Date();
+            const record = {
+                _id: new mongoose.Types.ObjectId(),
+                ...cloneDoc(doc || {}),
+                createdAt: now,
+                updatedAt: now
+            };
+            stagedUploads.push(record);
+            return { ...cloneDoc(record), toObject: () => cloneDoc(record) };
+        })
+    );
+
+    mocks.push(
+        mock.method(StagedUpload, "findOne", (filter) => makeChainableQuery(() => {
+            const found = stagedUploads.find((s) => matchesFilter(s, filter));
+            return found ? cloneDoc(found) : null;
+        }))
+    );
+
+    mocks.push(
+        mock.method(StagedUpload, "find", (filter) => makeChainableQuery(() =>
+            stagedUploads.filter((s) => matchesFilter(s, filter)).map(cloneDoc)
+        ))
+    );
+
+    mocks.push(
+        mock.method(StagedUpload, "findOneAndUpdate", (filter, update, opts = {}) => makeChainableQuery(() => {
+            const idx = stagedUploads.findIndex((s) => matchesFilter(s, filter));
+            if (idx === -1) return null;
+            const candidate = cloneDoc(stagedUploads[idx]);
+            applyUpdateOperators(candidate, update);
+            candidate.updatedAt = new Date();
+            stagedUploads[idx] = candidate;
+            const returnAfter = opts.returnDocument === "after" || Boolean(opts.new);
+            return returnAfter ? cloneDoc(candidate) : cloneDoc(stagedUploads[idx]);
+        }))
+    );
+
+    mocks.push(
+        mock.method(StagedUpload, "updateOne", async (filter, update) => {
+            const idx = stagedUploads.findIndex((s) => matchesFilter(s, filter));
+            if (idx === -1) return { matchedCount: 0, modifiedCount: 0 };
+            const candidate = cloneDoc(stagedUploads[idx]);
+            applyUpdateOperators(candidate, update);
+            candidate.updatedAt = new Date();
+            stagedUploads[idx] = candidate;
+            return { matchedCount: 1, modifiedCount: 1 };
+        })
+    );
+
     const defaultAdmin = options.createAdmin ? createTestUser({ role: "admin", name: "Admin User" }) : null;
     const defaultClient = options.createClient !== false ? createTestUser({ role: "client", name: "Client User" }) : null;
 
@@ -331,6 +624,9 @@ export const createInMemoryAuthAndProjectMocks = (options = {}) => {
     return {
         users,
         projects,
+        projectVersions,
+        deletedProjects,
+        stagedUploads,
         activeSessions,
         createTestUser,
         admin: defaultAdmin,

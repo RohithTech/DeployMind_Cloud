@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 
 import app from "../server.js";
-import { buildZipBuffer } from "./testHelpers.js";
+import { buildZipBuffer, createInMemoryAuthAndProjectMocks } from "./testHelpers.js";
 
 const startTestServer = async () => {
     const server = http.createServer(app);
@@ -16,6 +16,7 @@ const startTestServer = async () => {
 };
 
 test("HTTP integration: POST /api/rulebased/analyze, /api/projects/analyze & /api/rulebased/analyze-error", async () => {
+    const auth = createInMemoryAuthAndProjectMocks({ createClient: true });
     const server = await startTestServer();
     try {
         // 1. Nested React + Vite ZIP upload
@@ -56,6 +57,7 @@ test("HTTP integration: POST /api/rulebased/analyze, /api/projects/analyze & /ap
 
         const res = await fetch(`${server.baseUrl}/api/rulebased/analyze`, {
             method: "POST",
+            headers: auth.client.authHeader,
             body: form
         });
         const body = await res.json();
@@ -90,6 +92,7 @@ test("HTTP integration: POST /api/rulebased/analyze, /api/projects/analyze & /ap
 
         const conflictRes = await fetch(`${server.baseUrl}/api/projects/analyze`, {
             method: "POST",
+            headers: auth.client.authHeader,
             body: conflictForm
         });
         const conflictBody = await conflictRes.json();
@@ -101,7 +104,7 @@ test("HTTP integration: POST /api/rulebased/analyze, /api/projects/analyze & /ap
         // 3. Error analyzer endpoint POST /api/rulebased/analyze-error
         const errRes = await fetch(`${server.baseUrl}/api/rulebased/analyze-error`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { ...auth.client.authHeader, "Content-Type": "application/json" },
             body: JSON.stringify({
                 error: "npm ERR! code ERESOLVE unable to resolve dependency tree",
                 allowAiFallback: false
@@ -119,6 +122,7 @@ test("HTTP integration: POST /api/rulebased/analyze, /api/projects/analyze & /ap
         const emptyForm = new FormData();
         const missingFileRes = await fetch(`${server.baseUrl}/api/rulebased/analyze`, {
             method: "POST",
+            headers: auth.client.authHeader,
             body: emptyForm
         });
         const missingFileBody = await missingFileRes.json();
@@ -129,6 +133,7 @@ test("HTTP integration: POST /api/rulebased/analyze, /api/projects/analyze & /ap
         wrongFieldForm.append("zip", new Blob([zipBuf], { type: "application/zip" }), "counter.zip");
         const wrongFieldRes = await fetch(`${server.baseUrl}/api/rulebased/analyze`, {
             method: "POST",
+            headers: auth.client.authHeader,
             body: wrongFieldForm
         });
         const wrongFieldBody = await wrongFieldRes.json();
@@ -153,6 +158,7 @@ test("HTTP integration: POST /api/rulebased/analyze, /api/projects/analyze & /ap
         assert.equal(retiredErrorRes.status, 404);
         assert.equal(retiredErrorBody.code, "ROUTE_NOT_FOUND");
     } finally {
+        auth.restore();
         await server.close();
     }
 });
